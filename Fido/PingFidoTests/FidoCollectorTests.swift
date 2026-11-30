@@ -660,6 +660,31 @@ class FidoCollectorTests: XCTestCase {
     }
 
     @MainActor
+    func testRegistrationCollectorToFidoPreservesUnsignedByteValues() async {
+        // Values 128...255 arrive from serializers that emit unsigned bytes; the previous
+        // Int8 conversion trapped on them.
+        let (requests, _) = await registerWithRealFido(davinciRegistrationJson(userID: [128, 255, 0, 200], attachment: "platform"))
+
+        let request = requests.first as? ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest
+        XCTAssertEqual(request?.userID, Data([0x80, 0xFF, 0x00, 0xC8]))
+    }
+
+    @MainActor
+    func testRegistrationCollectorTransformsUnsignedByteChallengeAndExcludeCredentialIDs() {
+        // Values 128...255 arrive from serializers that emit unsigned bytes; the previous
+        // Int8 conversion trapped on them.
+        let json = davinciRegistrationJson(userID: [1, 2], attachment: "platform")
+        var options = json[FidoConstants.FIELD_PUBLIC_KEY_CREDENTIAL_CREATION_OPTIONS] as! [String: Any]
+        options["challenge"] = [200, 255]
+        options["excludeCredentials"] = [["type": "public-key", "id": [200, 255]]]
+        let collector = FidoRegistrationCollector(with: [FidoConstants.FIELD_PUBLIC_KEY_CREDENTIAL_CREATION_OPTIONS: options])
+
+        XCTAssertEqual(collector.publicKeyCredentialCreationOptions["challenge"] as? String, "yP8=")
+        let excludeCredentials = collector.publicKeyCredentialCreationOptions["excludeCredentials"] as? [[String: Any]]
+        XCTAssertEqual(excludeCredentials?.map { $0["id"] as? String }, ["yP8="])
+    }
+
+    @MainActor
     func testRegistrationCollectorToFidoFailsBeforeAnyRequestWhenUserIDIsEmpty() async {
         let json = davinciRegistrationJson(userID: [])
         let fido = NoUIFido()
@@ -727,6 +752,28 @@ class FidoCollectorTests: XCTestCase {
     // Signed values -5, -1, -65, -2 are the bytes FB FF BF FE, and -13, -102, 1 are F3 9A 01.
     private static let signedAllowCredentialIDs = [[-5, -1, -65, -2], [-13, -102, 1]]
     private static let allowCredentialBytes = [Data([0xFB, 0xFF, 0xBF, 0xFE]), Data([0xF3, 0x9A, 0x01])]
+
+    func testAuthenticationCollectorTransformsUnsignedByteAllowCredentialIDs() {
+        // Values 128...255 arrive from serializers that emit unsigned bytes; the previous
+        // Int8 conversion trapped on them.
+        let collector = FidoAuthenticationCollector(with: davinciAuthenticationJson(allowCredentialIDs: [[200, 255]]))
+
+        let allowCredentials = collector.publicKeyCredentialRequestOptions[FidoConstants.FIELD_ALLOW_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(allowCredentials?.map { $0[FidoConstants.FIELD_ID] as? String }, ["yP8="])
+    }
+
+    @MainActor
+    func testAuthenticationCollectorToFidoAppliesUnsignedByteAllowCredentialsToAssertionRequests() async {
+        // The helper completes the pending ceremony with FidoError.timeout so authenticate(window:)
+        // returns; the assertion requests are captured before that, which is what this test pins.
+        let (requests, _, _) = await authenticateWithRealFido(davinciAuthenticationJson(allowCredentialIDs: [[200, 255]]))
+
+        XCTAssertEqual(requests.count, 2, "Both platform and security-key requests should be built by default")
+        let platformRequest = requests.compactMap { $0 as? ASAuthorizationPlatformPublicKeyCredentialAssertionRequest }.first
+        let securityKeyRequest = requests.compactMap { $0 as? ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest }.first
+        XCTAssertEqual(platformRequest?.allowedCredentials.map(\.credentialID), [Data([0xC8, 0xFF])])
+        XCTAssertEqual(securityKeyRequest?.allowedCredentials.map(\.credentialID), [Data([0xC8, 0xFF])])
+    }
 
     func testAuthenticationCollectorTransformsSignedByteAllowCredentialIDsToPaddedBase64() {
         let collector = FidoAuthenticationCollector(with: davinciAuthenticationJson(allowCredentialIDs: Self.signedAllowCredentialIDs))

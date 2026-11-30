@@ -163,17 +163,18 @@ public class FidoRegistrationCollector: AbstractFidoCollector, Closeable, @unche
         if let user = output[FidoConstants.FIELD_USER] as? [String: Any] {
             if let userId = user[FidoConstants.FIELD_ID] as? [Int] {
                 var newUser = user
-                // The server serializes bytes as signed values (-128...127). `Int8($0)` reads each value as a
-                // signed byte and `UInt8(bitPattern:)` reinterprets the same bits as the unsigned byte,
-                // so -13 becomes 0xF3. A plain `UInt8($0)` would trap on negative values.
-                let data = Data(userId.map { UInt8(bitPattern: Int8($0)) })
+                // Server byte arrays arrive as signed values (-128...127) from Journey, or unsigned
+                // values (0...255) from other serializers. `UInt8(truncatingIfNeeded:)` takes the low
+                // 8 bits of either form (-13 → 0xF3, 200 → 0xC8) without trapping; the previous
+                // `UInt8(bitPattern: Int8($0))` conversion trapped on unsigned values of 128...255.
+                let data = Data(userId.map { UInt8(truncatingIfNeeded: $0) })
                 newUser[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 output[FidoConstants.FIELD_USER] = newUser
             }
         }
         
         if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int] {
-            let data = Data(challenge.map { UInt8(bitPattern: Int8($0)) })
+            let data = Data(challenge.map { UInt8(truncatingIfNeeded: $0) })
             output[FidoConstants.FIELD_CHALLENGE] = data.base64EncodedString()
         }
         
@@ -188,7 +189,7 @@ public class FidoRegistrationCollector: AbstractFidoCollector, Closeable, @unche
             let updatedCredentials = excludeCredentials.map { credential -> [String: Any] in
                 var newCredential = credential
                 if let id = newCredential[FidoConstants.FIELD_ID] as? [Int] {
-                    let data = Data(id.map { UInt8(bitPattern: Int8($0)) })
+                    let data = Data(id.map { UInt8(truncatingIfNeeded: $0) })
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

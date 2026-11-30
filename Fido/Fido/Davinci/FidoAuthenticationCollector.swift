@@ -168,7 +168,7 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
         var output = input
         
         if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int] {
-            let data = Data(challenge.map { UInt8(bitPattern: Int8($0)) })
+            let data = Data(challenge.map { UInt8(truncatingIfNeeded: $0) })
             output[FidoConstants.FIELD_CHALLENGE] = data.base64EncodedString()
         }
         
@@ -181,7 +181,7 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
             let updatedCredentials = allowCredentials.map { credential -> [String: Any] in
                 var newCredential = credential
                 if let id = newCredential[FidoConstants.FIELD_ID] as? [Int] {
-                    let data = Data(id.map { UInt8(bitPattern: Int8($0)) })
+                    let data = Data(id.map { UInt8(truncatingIfNeeded: $0) })
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

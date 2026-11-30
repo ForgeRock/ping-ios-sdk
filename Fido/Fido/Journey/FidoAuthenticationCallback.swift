@@ -260,7 +260,7 @@ public class FidoAuthenticationCallback: FidoCallback, @unchecked Sendable {
                     newCredential[FidoConstants.FIELD_TYPE] = type
                 }
                 if let idArray = credential[FidoConstants.FIELD_ID] as? [Int] {
-                    let data = Data(idArray.map { UInt8(bitPattern: Int8($0)) })
+                    let data = Data(idArray.map { UInt8(truncatingIfNeeded: $0) })
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

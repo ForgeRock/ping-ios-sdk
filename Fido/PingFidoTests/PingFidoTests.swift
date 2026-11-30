@@ -822,6 +822,56 @@ class PingFidoTests: XCTestCase {
         XCTAssertFalse(capturedRequests.isEmpty, "register()'s own request(s) should have been captured")
     }
 
+    @MainActor func testRegisterEarlyFailureCompletionRunsAfterCleanupSoReentrantCeremonySurvives() {
+        // The three register() early-failure paths must run cleanup() before invoking the
+        // completion: a completion that synchronously starts a new ceremony would otherwise
+        // have its state wiped by the trailing cleanup. The challenge, user.id and
+        // no-suitable-requests paths are pinned together — they share the same ordering.
+        let window = UIWindow()
+        let authOptions: [String: Any] = [
+            "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            "rpId": "example.com"
+        ]
+        let cases: [(options: [String: Any], expectedError: FidoError, context: String)] = [
+            ([
+                "rp": ["id": "example.com", "name": "Example Corp"],
+                "user": ["id": "testuser", "name": "testuser", "displayName": "Test User"],
+                "challenge": "a",
+                "pubKeyCredParams": [["type": "public-key", "alg": -7]]
+            ], .invalidChallenge, "invalid challenge"),
+            ([
+                "rp": ["id": "example.com", "name": "Example Corp"],
+                "user": ["id": "!!!", "name": "testuser", "displayName": "Test User"],
+                "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+                "pubKeyCredParams": [["type": "public-key", "alg": -7]]
+            ], .missingParameters("user.id is not valid base64"), "invalid user.id"),
+            ([
+                "rp": ["id": "example.com", "name": "Example Corp"],
+                "user": ["id": "testuser", "name": "testuser", "displayName": "Test User"],
+                "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+                "pubKeyCredParams": [["type": "public-key", "alg": -7]],
+                "authenticatorSelection": ["authenticatorAttachment": "platform", "requireResidentKey": false]
+            ], .unsupportedAction("No suitable authentication methods available"), "no suitable requests")
+        ]
+
+        for testCase in cases {
+            let fido = NoUIFido()
+            var registerError: Error?
+            fido.register(options: testCase.options, window: window, userIDEncoding: .base64) { result in
+                if case .failure(let failure) = result {
+                    registerError = failure
+                }
+                // Start a new ceremony synchronously from within the failure completion.
+                fido.authenticate(options: authOptions, window: window) { _ in }
+            }
+
+            XCTAssertEqual(registerError as? FidoError, testCase.expectedError, testCase.context)
+            XCTAssertNotNil(fido.authorizationController, "The re-entrant ceremony's controller must survive (\(testCase.context))")
+            XCTAssertNotNil(fido.completion, "The re-entrant ceremony's completion must survive (\(testCase.context))")
+            XCTAssertNotNil(fido.window, "The re-entrant ceremony's window must survive (\(testCase.context))")
+        }
+    }
+
     @MainActor func testStaleTimeoutAfterSupersessionIsIgnored() {
         // The timeout task's `Task.isCancelled` check runs off-actor; it can pass a moment before
         // a supersede lands on the MainActor. fireTimeout(generation:) must re-check the
@@ -891,6 +941,48 @@ class PingFidoTests: XCTestCase {
         // Add more assertions here
     }
     
+    func testFidoAuthenticationCallbackTransformsCredentialIDsFromSignedAndUnsignedBytes() {
+        // Values 128...255 arrive from serializers that emit unsigned bytes; the previous
+        // Int8 conversion trapped on them. Signed values keep decoding to the same bytes.
+        let callback = FidoAuthenticationCallback()
+        let input: [String: Any] = [
+            FidoConstants.FIELD_CHALLENGE: "someChallenge",
+            FidoConstants.FIELD_RELYING_PARTY_ID_INTERNAL: "example.com",
+            FidoConstants.FIELD_ALLOW_CREDENTIALS_INTERNAL: [
+                ["type": "public-key", "id": [200, 255]],
+                ["type": "public-key", "id": [-13, -102, 1]]
+            ]
+        ]
+
+        let output = callback.transform(input)
+
+        let allowCredentials = output[FidoConstants.FIELD_ALLOW_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(allowCredentials?.map { $0[FidoConstants.FIELD_ID] as? String }, ["yP8=", "85oB"])
+    }
+
+    func testFidoRegistrationCallbackTransformsExcludeCredentialIDsFromSignedAndUnsignedBytes() {
+        let callback = FidoRegistrationCallback()
+        let input: [String: Any] = [
+            FidoConstants.FIELD_CHALLENGE: "someChallenge",
+            FidoConstants.FIELD_RELYING_PARTY_ID_INTERNAL: "example.com",
+            FidoConstants.FIELD_USER_ID: "testuser",
+            FidoConstants.FIELD_USER_NAME: "testuser",
+            FidoConstants.FIELD_DISPLAY_NAME: "Test User",
+            FidoConstants.FIELD_PUB_KEY_CRED_PARAMS_INTERNAL: [
+                ["type": "public-key", "alg": -7]
+            ],
+            FidoConstants.FIELD_EXCLUDE_CREDENTIALS_INTERNAL: [
+                ["type": "public-key", "id": [200, 255]],
+                ["type": "public-key", "id": [-13, -102, 1]]
+            ]
+        ]
+
+        let output = callback.transform(input)
+
+        let excludeCredentials = output[FidoConstants.FIELD_EXCLUDE_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(excludeCredentials?.map { $0[FidoConstants.FIELD_ID] as? String }, ["yP8=", "85oB"])
+    }
+
     func testHandleError() {
         let callback = FidoCallback()
         let journey = Journey.createJourney()

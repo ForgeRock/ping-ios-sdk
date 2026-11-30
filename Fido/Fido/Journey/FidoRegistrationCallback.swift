@@ -190,9 +190,9 @@ public class FidoRegistrationCallback: FidoCallback, @unchecked Sendable {
                     newCredential[FidoConstants.FIELD_TYPE] = type
                 }
                 if let idArray = credential[FidoConstants.FIELD_ID] as? [Int] {
-                    // Convert signed Int values to unsigned UInt8 using bitPattern
-                    // This properly handles negative values (Int8 range: -128 to 127)
-                    let data = Data(idArray.map { UInt8(bitPattern: Int8($0)) })
+                    // Takes the low 8 bits of each value, so both signed (-128...127) and
+                    // unsigned (0...255) serializations decode correctly without trapping.
+                    let data = Data(idArray.map { UInt8(truncatingIfNeeded: $0) })
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

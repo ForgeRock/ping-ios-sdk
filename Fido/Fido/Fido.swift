@@ -114,8 +114,11 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
             // 2. Prepare common parameters
             guard let challengeData = Data(base64Encoded: registrationOptions.challenge, options: .ignoreUnknownCharacters) else {
                 logger?.e("Fido: Registration failed - invalid challenge", error: nil)
-                completion(.failure(FidoError.invalidChallenge))
+                // Cleanup runs before the completion: a completion that synchronously starts a
+                // new ceremony must not have its state wiped by the trailing cleanup.
+                let pendingCompletion = completion
                 cleanup()
+                pendingCompletion(.failure(FidoError.invalidChallenge))
                 return
             }
 
@@ -131,8 +134,9 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
                 // must not be created with an empty user ID.
                 guard let decoded = Base64.decodeBase64UrlToData(registrationOptions.user.id), !decoded.isEmpty else {
                     logger?.e("Fido: Registration failed - user.id is not valid base64", error: nil)
-                    completion(.failure(FidoError.missingParameters("user.id is not valid base64")))
+                    let pendingCompletion = completion
                     cleanup()
+                    pendingCompletion(.failure(FidoError.missingParameters("user.id is not valid base64")))
                     return
                 }
                 userID = decoded
@@ -168,8 +172,9 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
 
             if requests.isEmpty {
                 logger?.e("Fido: Registration failed - no suitable authentication methods available", error: nil)
-                completion(.failure(FidoError.unsupportedAction("No suitable authentication methods available")))
+                let pendingCompletion = completion
                 cleanup()
+                pendingCompletion(.failure(FidoError.unsupportedAction("No suitable authentication methods available")))
             } else {
                 // 4. Start timeout if specified
                 if let timeout = registrationOptions.timeout, timeout > 0 {
