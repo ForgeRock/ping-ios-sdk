@@ -221,6 +221,16 @@ func handleJourneyNode(node: Node) {
 }
 ```
 
+### Allowed credentials
+
+When the server sends a non-empty `allowCredentials` list, it restricts the credentials that can be used to sign in:
+
+- The passkey request issued by `authenticate` (in both the default and `preferImmediatelyAvailableCredentials` modes) and by `authenticateWithAutoFill` only accepts the listed credentials.
+- Outside `preferImmediatelyAvailableCredentials`, the security-key request issued by `authenticate` is restricted to the same list.
+- An absent or empty list applies no restriction.
+
+Each credential `id` must be a non-empty base64 or base64url string, padded or unpadded. If any `id` cannot be decoded, the call fails with `FidoError.missingParameters` before any system UI is shown. DaVinci reports this as `NotSupportedError` and Journey reports it as `UnknownError`.
+
 ## License
 
 This software may be modified and distributed under the terms of the MIT license. See the LICENSE file for details.

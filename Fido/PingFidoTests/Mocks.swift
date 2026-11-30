@@ -18,6 +18,9 @@ import AuthenticationServices
 
 class MockASAuthorizationController: ASAuthorizationController {
     var performRequestsCalled = false
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    var performAutoFillAssistedRequestsCalled = false
+    #endif
 
     override func performRequests() {
         performRequestsCalled = true
@@ -26,6 +29,12 @@ class MockASAuthorizationController: ASAuthorizationController {
     override func performRequests(options: ASAuthorizationController.RequestOptions) {
         performRequestsCalled = true
     }
+
+    #if os(iOS) && !targetEnvironment(macCatalyst)
+    override func performAutoFillAssistedRequests() {
+        performAutoFillAssistedRequestsCalled = true
+    }
+    #endif
 }
 
 class MockASAuthorizationPlatformPublicKeyCredentialRegistration: ASAuthorizationPlatformPublicKeyCredentialRegistration, @unchecked Sendable {
@@ -122,7 +131,8 @@ class MockFido: Fido, @unchecked Sendable {
 }
 
 /// A real `Fido` whose authorization controller never presents system UI, so the unmodified
-/// `register` and `authenticate` logic runs and its requests can be observed through `testRequestCapture`.
+/// `register`, `authenticate` and `authenticateWithAutoFill` logic runs and its requests can be observed
+/// through `testRequestCapture`.
 class NoUIFido: Fido, @unchecked Sendable {
     override func makeAuthorizationController(requests: [ASAuthorizationRequest]) -> ASAuthorizationController {
         requests.forEach { testRequestCapture?($0) }

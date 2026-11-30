@@ -416,6 +416,229 @@ class PingFidoTests: XCTestCase {
         XCTAssertNil(fido.timeoutTask, "authenticateWithAutoFill must not schedule a timeout task")
     }
 
+    private static let allowedCredentialIDs = ["Y3JlZGVudGlhbElk", "+/+//g=="]
+    private static let allowedCredentialBytes = [Data("credentialId".utf8), Data([0xFB, 0xFF, 0xBF, 0xFE])]
+    private static let invalidAllowCredentialsError = FidoError.missingParameters("allowCredentials contains an id that is not valid base64")
+
+    private func authenticationOptions(allowCredentialIDs: [String]?, timeout: Int? = nil) -> [String: Any] {
+        var options: [String: Any] = [
+            "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            "rpId": "example.com"
+        ]
+        if let allowCredentialIDs {
+            options["allowCredentials"] = allowCredentialIDs.map { ["type": "public-key", "id": $0] }
+        }
+        if let timeout {
+            options["timeout"] = timeout
+        }
+        return options
+    }
+
+    private struct AuthenticateRun {
+        let fido: NoUIFido
+        let requests: [ASAuthorizationRequest]
+        let error: Error?
+
+        var platformRequest: ASAuthorizationPlatformPublicKeyCredentialAssertionRequest? {
+            requests.compactMap { $0 as? ASAuthorizationPlatformPublicKeyCredentialAssertionRequest }.first
+        }
+
+        var securityKeyRequest: ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest? {
+            requests.compactMap { $0 as? ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest }.first
+        }
+    }
+
+    /// Runs `authenticate` on a fresh `NoUIFido`, so a ceremony left pending by one case is never
+    /// superseded by the next.
+    @MainActor private func runAuthenticate(options: [String: Any], preferImmediatelyAvailableCredentials: Bool = false) -> AuthenticateRun {
+        let fido = NoUIFido()
+        var requests: [ASAuthorizationRequest] = []
+        var error: Error?
+        fido.testRequestCapture = { requests.append($0) }
+
+        fido.authenticate(options: options, window: UIWindow(), preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials) { result in
+            if case .failure(let failure) = result {
+                error = failure
+            }
+        }
+        return AuthenticateRun(fido: fido, requests: requests, error: error)
+    }
+
+    /// Runs `authenticateWithAutoFill` on a fresh `NoUIFido`.
+    @MainActor private func runAuthenticateWithAutoFill(options: [String: Any]) -> AuthenticateRun {
+        let fido = NoUIFido()
+        var requests: [ASAuthorizationRequest] = []
+        var error: Error?
+        fido.testRequestCapture = { requests.append($0) }
+
+        fido.authenticateWithAutoFill(options: options, window: UIWindow()) { result in
+            if case .failure(let failure) = result {
+                error = failure
+            }
+        }
+        return AuthenticateRun(fido: fido, requests: requests, error: error)
+    }
+
+    /// A failed start must have run `cleanup()`: no controller, window, completion or timeout left behind.
+    @MainActor private func assertCeremonyCleanedUp(_ run: AuthenticateRun, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNil(run.fido.timeoutTask, "No timeout task may be scheduled (\(context))", file: file, line: line)
+        XCTAssertNil(run.fido.authorizationController, "No authorization controller may remain (\(context))", file: file, line: line)
+        XCTAssertNil(run.fido.completion, "The completion must have been cleared (\(context))", file: file, line: line)
+        XCTAssertNil(run.fido.window, "The window must have been cleared (\(context))", file: file, line: line)
+    }
+
+    @MainActor func testAuthenticatePlatformRequestCarriesAllowedCredentials() {
+        let run = runAuthenticate(options: authenticationOptions(allowCredentialIDs: Self.allowedCredentialIDs))
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.requests.count, 2, "Both platform and security-key requests should be built by default")
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+        XCTAssertEqual(run.securityKeyRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+    }
+
+    @MainActor func testAuthenticatePlatformRequestCarriesAllowedCredentialsWhenPreferringImmediatelyAvailableCredentials() {
+        let run = runAuthenticate(options: authenticationOptions(allowCredentialIDs: Self.allowedCredentialIDs),
+                                  preferImmediatelyAvailableCredentials: true)
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.requests.count, 1, "Only the platform request should be built when preferring immediately available credentials")
+        XCTAssertNil(run.securityKeyRequest)
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+    }
+
+    @MainActor func testAuthenticatePlatformRequestIsUnrestrictedWhenAllowCredentialsAbsentOrEmpty() {
+        let unrestrictedLists: [[String]?] = [nil, []]
+
+        for allowCredentialIDs in unrestrictedLists {
+            let options = authenticationOptions(allowCredentialIDs: allowCredentialIDs)
+            let context = "allowCredentials \(String(describing: allowCredentialIDs))"
+
+            let defaultRun = runAuthenticate(options: options)
+            XCTAssertNil(defaultRun.error, context)
+            XCTAssertEqual(defaultRun.requests.count, 1, "Only the platform request should be built without an allow-list (\(context))")
+            XCTAssertNil(defaultRun.securityKeyRequest, context)
+            XCTAssertEqual(defaultRun.platformRequest?.allowedCredentials.isEmpty, true, context)
+
+            let immediateRun = runAuthenticate(options: options, preferImmediatelyAvailableCredentials: true)
+            XCTAssertNil(immediateRun.error, context)
+            XCTAssertEqual(immediateRun.requests.count, 1, context)
+            XCTAssertEqual(immediateRun.platformRequest?.allowedCredentials.isEmpty, true, context)
+        }
+    }
+
+    @MainActor func testAuthenticateAllowCredentialsAcceptBase64URLAndUnpaddedIDs() {
+        let cases: [(input: String, expected: Data)] = [
+            ("-_-_", Data([0xFB, 0xFF, 0xBF])),
+            ("-_8", Data([0xFB, 0xFF])),
+            ("+/8", Data([0xFB, 0xFF])),
+            ("+/8=", Data([0xFB, 0xFF]))
+        ]
+
+        for testCase in cases {
+            let run = runAuthenticate(options: authenticationOptions(allowCredentialIDs: [testCase.input]))
+
+            XCTAssertNil(run.error, "Unexpected failure for ID \(testCase.input)")
+            XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), [testCase.expected], "Unexpected platform credential bytes for ID \(testCase.input)")
+            XCTAssertEqual(run.securityKeyRequest?.allowedCredentials.map(\.credentialID), [testCase.expected], "Unexpected security-key credential bytes for ID \(testCase.input)")
+        }
+    }
+
+    @MainActor func testAuthenticateUndecodableAllowCredentialIDFailsWithoutStartingCeremony() {
+        // Characters outside the alphabet, a lone character (invalid length), an empty ID (zero bytes)
+        // and embedded or trailing whitespace are all rejected.
+        let undecodableLists: [[String]] = [["!!!"], ["a"], [""], ["dGVz dHVz"], ["dGVzdHVz\n"], ["!!!", "a", ""]]
+
+        for preferImmediatelyAvailableCredentials in [false, true] {
+            for allowCredentialIDs in undecodableLists {
+                // A timeout is requested so that a leaked timeout task would be visible.
+                let options = authenticationOptions(allowCredentialIDs: allowCredentialIDs, timeout: 60000)
+                let run = runAuthenticate(options: options, preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+                let context = "allowCredentials \(allowCredentialIDs), preferImmediatelyAvailableCredentials \(preferImmediatelyAvailableCredentials)"
+
+                // The fixed message also proves the offending ID is not echoed.
+                XCTAssertEqual(run.error as? FidoError, Self.invalidAllowCredentialsError, context)
+                XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+                assertCeremonyCleanedUp(run, context)
+            }
+        }
+    }
+
+    @MainActor func testAuthenticateMixedValidAndUndecodableAllowCredentialIDsFails() {
+        // A valid entry must not rescue the list: no request may carry a narrowed allow-list.
+        let mixedLists: [[String]] = [["Y3JlZGVudGlhbElk", "!!!"], ["!!!", "Y3JlZGVudGlhbElk"]]
+
+        for preferImmediatelyAvailableCredentials in [false, true] {
+            for allowCredentialIDs in mixedLists {
+                let options = authenticationOptions(allowCredentialIDs: allowCredentialIDs, timeout: 60000)
+                let run = runAuthenticate(options: options, preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+                let context = "allowCredentials \(allowCredentialIDs), preferImmediatelyAvailableCredentials \(preferImmediatelyAvailableCredentials)"
+
+                XCTAssertEqual(run.error as? FidoError, Self.invalidAllowCredentialsError, context)
+                XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+                assertCeremonyCleanedUp(run, context)
+            }
+        }
+    }
+
+    @MainActor func testAuthenticateInvalidChallengeIsReportedBeforeAllowCredentialsValidation() {
+        // "a" leaves a single base64 character, which cannot be decoded as a challenge.
+        var options = authenticationOptions(allowCredentialIDs: ["!!!"])
+        options["challenge"] = "a"
+
+        let run = runAuthenticate(options: options)
+
+        XCTAssertEqual(run.error as? FidoError, .invalidChallenge)
+        XCTAssertTrue(run.requests.isEmpty)
+        assertCeremonyCleanedUp(run, "invalid challenge")
+    }
+
+    @MainActor func testAuthenticateWithAutoFillPlatformRequestCarriesAllowedCredentials() {
+        let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: Self.allowedCredentialIDs))
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.requests.count, 1, "Only a single platform request should be built for autofill-assisted authentication")
+        XCTAssertNil(run.securityKeyRequest)
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        let controller = run.fido.authorizationController as? MockASAuthorizationController
+        XCTAssertEqual(controller?.performAutoFillAssistedRequestsCalled, true, "The autofill-assisted entry point should call performAutoFillAssistedRequests, not the modal performRequests")
+        #endif
+    }
+
+    @MainActor func testAuthenticateWithAutoFillPlatformRequestIsUnrestrictedWhenAllowCredentialsAbsentOrEmpty() {
+        let unrestrictedLists: [[String]?] = [nil, []]
+
+        for allowCredentialIDs in unrestrictedLists {
+            let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: allowCredentialIDs))
+            let context = "allowCredentials \(String(describing: allowCredentialIDs))"
+
+            XCTAssertNil(run.error, context)
+            XCTAssertEqual(run.requests.count, 1, context)
+            XCTAssertNil(run.securityKeyRequest, context)
+            XCTAssertEqual(run.platformRequest?.allowedCredentials.isEmpty, true, context)
+        }
+    }
+
+    @MainActor func testAuthenticateWithAutoFillAllowCredentialsAcceptBase64URLIDs() {
+        let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: ["-_-_"]))
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), [Data([0xFB, 0xFF, 0xBF])])
+    }
+
+    @MainActor func testAuthenticateWithAutoFillUndecodableAllowCredentialIDFailsWithoutStartingCeremony() {
+        let undecodableLists: [[String]] = [["!!!"], [""], ["Y3JlZGVudGlhbElk", "a"]]
+
+        for allowCredentialIDs in undecodableLists {
+            let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: allowCredentialIDs))
+            let context = "allowCredentials \(allowCredentialIDs)"
+
+            XCTAssertEqual(run.error as? FidoError, Self.invalidAllowCredentialsError, context)
+            XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+            assertCeremonyCleanedUp(run, context)
+        }
+    }
+
     @MainActor func testCancelWithNoInFlightCeremonyIsNoOp() {
         fido.cancel()
 

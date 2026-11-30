@@ -183,15 +183,20 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
             }
         } catch {
             logger?.e("Fido: Registration failed", error: error)
-            completion(.failure(error))
+            let pendingCompletion = completion
             cleanup()
+            pendingCompletion(.failure(error))
         }
     }
     
     /// Authenticates with an existing FIDO credential.
     ///
     /// - Parameters:
-    ///   - options: A dictionary containing the authentication options.
+    ///   - options: A dictionary containing the authentication options. A non-empty `allowCredentials`
+    ///     restricts every assertion request that is issued, the passkey request and (unless
+    ///     `preferImmediatelyAvailableCredentials` is `true`) the security-key request, to those
+    ///     credentials. Each `id` must be base64 or base64url, with or without padding; an undecodable
+    ///     `id` completes with `FidoError.missingParameters` before any system UI is shown.
     ///   - window: The window to present the authentication UI in.
     ///   - preferImmediatelyAvailableCredentials: When `true`, the ceremony is restricted to
     ///     platform credentials (passkeys) already present on this device: if a matching passkey
@@ -217,8 +222,8 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
         self.completion = completion
 
         do {
-            let (authenticationOptions, challengeData) = try decodeAuthenticationOptions(options)
-            let assertionRequest = makePlatformAssertionRequest(from: authenticationOptions, challenge: challengeData)
+            let (authenticationOptions, challengeData, allowedCredentialIDs) = try decodeAuthenticationOptions(options)
+            let assertionRequest = makePlatformAssertionRequest(from: authenticationOptions, challenge: challengeData, allowedCredentialIDs: allowedCredentialIDs)
 
             var requests: [ASAuthorizationRequest] = [assertionRequest]
 
@@ -227,18 +232,11 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
             // including it would only be suppressed by the system. When the caller opts into local-only
             // credentials we therefore run a platform-only ceremony, matching the legacy
             // `FRWebAuthnManager.signInWith` behavior which never built a security-key request.
-            if !preferImmediatelyAvailableCredentials,
-               let allowCredentials = authenticationOptions.allowCredentials, !allowCredentials.isEmpty {
+            if !preferImmediatelyAvailableCredentials, !allowedCredentialIDs.isEmpty {
                 let securityKeyProvider = ASAuthorizationSecurityKeyPublicKeyCredentialProvider(relyingPartyIdentifier: authenticationOptions.rpId ?? "")
                 let securityKeyRequest = securityKeyProvider.createCredentialAssertionRequest(challenge: challengeData)
                 securityKeyRequest.userVerificationPreference = ASAuthorizationPublicKeyCredentialUserVerificationPreference(rawValue: authenticationOptions.userVerification?.rawValue ?? "preferred")
-                securityKeyRequest.allowedCredentials = allowCredentials.compactMap { cred -> ASAuthorizationSecurityKeyPublicKeyCredentialDescriptor? in
-                    guard let idData = Data(base64Encoded: cred.id) else {
-                        return nil
-                    }
-
-                    return ASAuthorizationSecurityKeyPublicKeyCredentialDescriptor(credentialID: idData, transports: [])
-                }
+                securityKeyRequest.allowedCredentials = allowedCredentialIDs.map { ASAuthorizationSecurityKeyPublicKeyCredentialDescriptor(credentialID: $0, transports: []) }
                 requests.append(securityKeyRequest)
             }
 
@@ -260,8 +258,9 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
             }
         } catch {
             logger?.e("Fido: Authentication failed", error: error)
-            completion(.failure(error))
+            let pendingCompletion = completion
             cleanup()
+            pendingCompletion(.failure(error))
         }
     }
 
@@ -270,13 +269,19 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
     /// Unlike `authenticate`, this builds only a single platform (passkey) assertion request —
     /// `ASAuthorizationController.performAutoFillAssistedRequests()` requires exactly one platform
     /// public-key credential assertion request, so no cross-platform security-key request is ever
-    /// built, regardless of `allowCredentials`. No timeout is scheduled: the ceremony is meant to
-    /// stay active for the lifetime of the autofillable text field, not a fixed duration — callers
-    /// are responsible for calling `cancel()` when the field is torn down (or superseding it by
-    /// starting another ceremony, e.g. a button-triggered `authenticate()`).
+    /// built, regardless of `allowCredentials`. A non-empty `allowCredentials` restricts that single
+    /// passkey request in the same way as in `authenticate`; the list is never turned into a
+    /// security-key request.
+    ///
+    /// No timeout is scheduled: the ceremony is meant to stay active for the lifetime of the
+    /// autofillable text field, not a fixed duration — callers are responsible for calling `cancel()`
+    /// when the field is torn down (or superseding it by starting another ceremony, e.g. a
+    /// button-triggered `authenticate()`).
     ///
     /// - Parameters:
-    ///   - options: A dictionary containing the authentication options.
+    ///   - options: A dictionary containing the authentication options. Each `allowCredentials` `id`
+    ///     must be base64 or base64url, with or without padding; an undecodable `id` completes with
+    ///     `FidoError.missingParameters` before any system UI is shown.
     ///   - window: The window to present the autofill-assisted UI in.
     ///   - logger: Optional logger for ceremony state transitions and errors. Scoped to this call
     ///     only — overwritten by subsequent ceremonies and cleared in `cleanup()`.
@@ -289,8 +294,8 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
         self.completion = completion
 
         do {
-            let (authenticationOptions, challengeData) = try decodeAuthenticationOptions(options)
-            let assertionRequest = makePlatformAssertionRequest(from: authenticationOptions, challenge: challengeData)
+            let (authenticationOptions, challengeData, allowedCredentialIDs) = try decodeAuthenticationOptions(options)
+            let assertionRequest = makePlatformAssertionRequest(from: authenticationOptions, challenge: challengeData, allowedCredentialIDs: allowedCredentialIDs)
 
             let authorizationController = makeAuthorizationController(requests: [assertionRequest])
             logger?.d("Fido: Performing autofill-assisted authentication request")
@@ -306,8 +311,9 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
             #endif
         } catch {
             logger?.e("Fido: Autofill-assisted authentication failed", error: error)
-            completion(.failure(error))
+            let pendingCompletion = completion
             cleanup()
+            pendingCompletion(.failure(error))
         }
     }
 
@@ -343,21 +349,53 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
 
     /// Decodes and validates the authentication options shared by `authenticate` and
     /// `authenticateWithAutoFill`.
-    private func decodeAuthenticationOptions(_ options: [String: Any]) throws -> (PublicKeyCredentialRequestOptions, Data) {
+    ///
+    /// Returns the decoded options, the challenge bytes and the decoded `allowCredentials` IDs (empty
+    /// when the list is absent or empty). Throws `FidoError.invalidChallenge` for an undecodable
+    /// challenge, which is checked first, and `FidoError.missingParameters` when an `allowCredentials`
+    /// ID is not valid base64 (including an ID that decodes to zero bytes).
+    private func decodeAuthenticationOptions(_ options: [String: Any]) throws -> (PublicKeyCredentialRequestOptions, Data, [Data]) {
         let jsonData = try JSONSerialization.data(withJSONObject: options, options: [])
         let authenticationOptions = try JSONDecoder().decode(PublicKeyCredentialRequestOptions.self, from: jsonData)
         guard let challengeData = Data(base64Encoded: authenticationOptions.challenge, options: .ignoreUnknownCharacters) else {
             throw FidoError.invalidChallenge
         }
-        return (authenticationOptions, challengeData)
+        let allowedCredentialIDs = try decodeAllowedCredentialIDs(authenticationOptions.allowCredentials)
+        return (authenticationOptions, challengeData, allowedCredentialIDs)
+    }
+
+    /// Decodes the credential IDs of an `allowCredentials` list into raw bytes.
+    ///
+    /// The standard and URL-safe base64 alphabets are accepted, with or without padding. A `nil` or
+    /// empty list yields an empty array. If any ID is not valid base64, or decodes to zero bytes, the
+    /// whole list is rejected rather than shrunk: dropping an entry could leave an empty list, which
+    /// the system treats as "no restriction", so a malformed list must never widen the set of
+    /// credentials that can be used. The error message is fixed and never contains the ID.
+    private func decodeAllowedCredentialIDs(_ descriptors: [PublicKeyCredentialDescriptor]?) throws -> [Data] {
+        guard let descriptors, !descriptors.isEmpty else {
+            return []
+        }
+        return try descriptors.map { descriptor in
+            guard let credentialID = Base64.decodeBase64UrlToData(descriptor.id), !credentialID.isEmpty,
+                  descriptor.id.contains(where: { $0 != "=" }) else {
+                throw FidoError.missingParameters("allowCredentials contains an id that is not valid base64")
+            }
+            return credentialID
+        }
     }
 
     /// Builds the platform (passkey) assertion request shared by `authenticate` and
     /// `authenticateWithAutoFill`.
-    private func makePlatformAssertionRequest(from authenticationOptions: PublicKeyCredentialRequestOptions, challenge: Data) -> ASAuthorizationPlatformPublicKeyCredentialAssertionRequest {
+    ///
+    /// When `allowedCredentialIDs` is non-empty the request is restricted to those credentials;
+    /// an empty list leaves the request unrestricted.
+    private func makePlatformAssertionRequest(from authenticationOptions: PublicKeyCredentialRequestOptions, challenge: Data, allowedCredentialIDs: [Data]) -> ASAuthorizationPlatformPublicKeyCredentialAssertionRequest {
         let platformProvider = ASAuthorizationPlatformPublicKeyCredentialProvider(relyingPartyIdentifier: authenticationOptions.rpId ?? "")
         let assertionRequest = platformProvider.createCredentialAssertionRequest(challenge: challenge)
         assertionRequest.userVerificationPreference = ASAuthorizationPublicKeyCredentialUserVerificationPreference(rawValue: authenticationOptions.userVerification?.rawValue ?? "preferred")
+        if !allowedCredentialIDs.isEmpty {
+            assertionRequest.allowedCredentials = allowedCredentialIDs.map { ASAuthorizationPlatformPublicKeyCredentialDescriptor(credentialID: $0) }
+        }
         return assertionRequest
     }
 

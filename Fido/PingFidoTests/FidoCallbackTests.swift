@@ -410,4 +410,114 @@ class FidoCallbackTests: XCTestCase {
         _ = await preferCallback.authenticate(window: MockASPresentationAnchor(), preferImmediatelyAvailableCredentials: true)
         XCTAssertEqual(preferMock.capturedPreferImmediatelyAvailableCredentials, true)
     }
+
+    // MARK: - Allow-List Tests
+
+    // Signed values -5, -1, -65, -2 are the bytes FB FF BF FE, and -13, -102, 1 are F3 9A 01.
+    private static let signedAllowCredentialIDs = [[-5, -1, -65, -2], [-13, -102, 1]]
+    private static let allowCredentialBytes = [Data([0xFB, 0xFF, 0xBF, 0xFE]), Data([0xF3, 0x9A, 0x01])]
+    private static let invalidAllowCredentialsError = FidoError.missingParameters("allowCredentials contains an id that is not valid base64")
+
+    private struct AllowCredentialsRun {
+        let requests: [ASAuthorizationRequest]
+        let result: Result<[String: Any], Error>
+        let hiddenValueCallback: HiddenValueCallback
+
+        var platformRequest: ASAuthorizationPlatformPublicKeyCredentialAssertionRequest? {
+            requests.compactMap { $0 as? ASAuthorizationPlatformPublicKeyCredentialAssertionRequest }.first
+        }
+
+        var securityKeyRequest: ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest? {
+            requests.compactMap { $0 as? ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest }.first
+        }
+    }
+
+    /// Runs the callback's `authenticate(window:)`, or `authenticateWithAutoFill(window:)` when `autoFill`
+    /// is `true`, against a real `Fido` without system UI and returns the captured requests.
+    /// The pending ceremony is completed from the capture hook so that the call returns.
+    @MainActor
+    private func runCallbackWithRealFido(allowCredentialIDs: [[Int]], autoFill: Bool) async -> AllowCredentialsRun {
+        let callback = FidoAuthenticationCallback()
+        let data: [String: Any] = [
+            FidoConstants.FIELD_CHALLENGE: "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            FidoConstants.FIELD_RELYING_PARTY_ID_INTERNAL: "example.com",
+            FidoConstants.FIELD_ALLOW_CREDENTIALS_INTERNAL: allowCredentialIDs.map { id -> [String: Any] in
+                [FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY, FidoConstants.FIELD_ID: id]
+            }
+        ]
+        callback.initValue(name: FidoConstants.FIELD_DATA, value: data)
+
+        let hiddenValueCallback = HiddenValueCallback()
+        hiddenValueCallback.initValue(name: JourneyConstants.id, value: FidoConstants.WEB_AUTHN_OUTCOME)
+        callback.journey = Journey.createJourney()
+        callback.continueNode = MockContinueNode(callbacks: Callbacks([hiddenValueCallback]))
+
+        let fido = NoUIFido()
+        callback.fido = fido
+        var requests: [ASAuthorizationRequest] = []
+        fido.testRequestCapture = { [unowned fido] request in
+            requests.append(request)
+            let completion = fido.completion
+            fido.completion = nil
+            completion?(.failure(FidoError.canceled))
+        }
+
+        let result: Result<[String: Any], Error>
+        if autoFill {
+            result = await callback.authenticateWithAutoFill(window: MockASPresentationAnchor())
+        } else {
+            result = await callback.authenticate(window: MockASPresentationAnchor())
+        }
+        return AllowCredentialsRun(requests: requests, result: result, hiddenValueCallback: hiddenValueCallback)
+    }
+
+    @MainActor
+    func testFidoAuthenticationCallbackAuthenticateAppliesSignedByteAllowCredentialsToPlatformAndSecurityKeyRequests() async {
+        let run = await runCallbackWithRealFido(allowCredentialIDs: Self.signedAllowCredentialIDs, autoFill: false)
+
+        XCTAssertEqual(run.requests.count, 2, "Both platform and security-key requests should be built by default")
+        XCTAssertNotNil(run.platformRequest, "Platform assertion request was not created")
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowCredentialBytes)
+        XCTAssertEqual(run.securityKeyRequest?.allowedCredentials.map(\.credentialID), Self.allowCredentialBytes)
+    }
+
+    @MainActor
+    func testFidoAuthenticationCallbackAuthenticateWithAutoFillAppliesSignedByteAllowCredentialsToPlatformRequest() async {
+        let run = await runCallbackWithRealFido(allowCredentialIDs: Self.signedAllowCredentialIDs, autoFill: true)
+
+        XCTAssertEqual(run.requests.count, 1, "Autofill-assisted authentication must build exactly one request")
+        XCTAssertNotNil(run.platformRequest, "Platform assertion request was not created")
+        XCTAssertNil(run.securityKeyRequest, "Autofill-assisted authentication must not build a security-key request")
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowCredentialBytes)
+    }
+
+    @MainActor
+    func testFidoAuthenticationCallbackAuthenticateReportsEmptyAllowCredentialIDWithoutStartingCeremony() async {
+        // An empty `[Int]` id is rendered as an empty string by the callback, which is not a valid credential ID.
+        let run = await runCallbackWithRealFido(allowCredentialIDs: [[]], autoFill: false)
+
+        XCTAssertTrue(run.requests.isEmpty, "No request should be created for an undecodable allowCredentials id")
+        guard case .failure(let error) = run.result else {
+            XCTFail("Expected FidoError.missingParameters, got \(run.result)")
+            return
+        }
+        XCTAssertEqual(error as? FidoError, Self.invalidAllowCredentialsError)
+        XCTAssertEqual(run.hiddenValueCallback.value,
+                       "ERROR::UnknownError:Missing parameters: allowCredentials contains an id that is not valid base64")
+    }
+
+    @MainActor
+    func testFidoAuthenticationCallbackAuthenticateWithAutoFillReportsEmptyAllowCredentialIDWithoutStartingCeremony() async {
+        let run = await runCallbackWithRealFido(allowCredentialIDs: [[]], autoFill: true)
+
+        XCTAssertTrue(run.requests.isEmpty, "No request should be created for an undecodable allowCredentials id")
+        guard case .failure(let error) = run.result else {
+            XCTFail("Expected FidoError.missingParameters, got \(run.result)")
+            return
+        }
+        XCTAssertEqual(error as? FidoError, Self.invalidAllowCredentialsError)
+        XCTAssertEqual(run.hiddenValueCallback.value,
+                       "ERROR::UnknownError:Missing parameters: allowCredentials contains an id that is not valid base64",
+                       "A failure that is not a cancellation must still be reported on the mediated path")
+    }
 }

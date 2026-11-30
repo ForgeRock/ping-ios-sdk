@@ -684,6 +684,100 @@ class FidoCollectorTests: XCTestCase {
                       "payload() must return the empty error shape the DaVinci flow expects")
     }
 
+    // MARK: - Authentication Allow-List Tests
+
+    private func davinciAuthenticationJson(allowCredentials: [[String: Any]]?) -> [String: Any] {
+        var options: [String: Any] = [
+            "challenge": [1, 2, 3, 4],
+            "rpId": "example.com"
+        ]
+        if let allowCredentials {
+            options["allowCredentials"] = allowCredentials
+        }
+        return [FidoConstants.FIELD_PUBLIC_KEY_CREDENTIAL_REQUEST_OPTIONS: options]
+    }
+
+    private func davinciAuthenticationJson(allowCredentialIDs: [[Int]]?) -> [String: Any] {
+        davinciAuthenticationJson(allowCredentials: allowCredentialIDs?.map { ["type": "public-key", "id": $0] })
+    }
+
+    /// Runs `authenticate(window:)` against a real `Fido` without system UI and returns the captured requests.
+    /// The pending ceremony is completed from the capture hook so that `authenticate(window:)` returns.
+    @MainActor
+    private func authenticateWithRealFido(
+        _ json: [String: Any],
+        preferImmediatelyAvailableCredentials: Bool = false
+    ) async -> (requests: [ASAuthorizationRequest], result: Result<[String: Any], Error>, collector: FidoAuthenticationCollector) {
+        let fido = NoUIFido()
+        let collector = FidoAuthenticationCollector(with: json)
+        collector.fido = fido
+
+        var requests: [ASAuthorizationRequest] = []
+        fido.testRequestCapture = { [unowned fido] request in
+            requests.append(request)
+            let completion = fido.completion
+            fido.completion = nil
+            completion?(.failure(FidoError.timeout))
+        }
+
+        let result = await collector.authenticate(window: MockASPresentationAnchor(), preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+        return (requests, result, collector)
+    }
+
+    // Signed values -5, -1, -65, -2 are the bytes FB FF BF FE, and -13, -102, 1 are F3 9A 01.
+    private static let signedAllowCredentialIDs = [[-5, -1, -65, -2], [-13, -102, 1]]
+    private static let allowCredentialBytes = [Data([0xFB, 0xFF, 0xBF, 0xFE]), Data([0xF3, 0x9A, 0x01])]
+
+    func testAuthenticationCollectorTransformsSignedByteAllowCredentialIDsToPaddedBase64() {
+        let collector = FidoAuthenticationCollector(with: davinciAuthenticationJson(allowCredentialIDs: Self.signedAllowCredentialIDs))
+
+        let allowCredentials = collector.publicKeyCredentialRequestOptions[FidoConstants.FIELD_ALLOW_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(allowCredentials?.map { $0[FidoConstants.FIELD_ID] as? String }, ["+/+//g==", "85oB"])
+    }
+
+    @MainActor
+    func testAuthenticationCollectorToFidoAppliesSignedByteAllowCredentialsToPlatformAndSecurityKeyRequests() async {
+        let (requests, _, _) = await authenticateWithRealFido(davinciAuthenticationJson(allowCredentialIDs: Self.signedAllowCredentialIDs))
+
+        XCTAssertEqual(requests.count, 2, "Both platform and security-key requests should be built by default")
+        let platformRequest = requests.compactMap { $0 as? ASAuthorizationPlatformPublicKeyCredentialAssertionRequest }.first
+        let securityKeyRequest = requests.compactMap { $0 as? ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest }.first
+        XCTAssertNotNil(platformRequest, "Platform assertion request was not created")
+        XCTAssertNotNil(securityKeyRequest, "Security key assertion request was not created")
+        XCTAssertEqual(platformRequest?.allowedCredentials.map(\.credentialID), Self.allowCredentialBytes)
+        XCTAssertEqual(securityKeyRequest?.allowedCredentials.map(\.credentialID), Self.allowCredentialBytes)
+    }
+
+    @MainActor
+    func testAuthenticationCollectorToFidoAppliesSignedByteAllowCredentialsWhenPreferringImmediatelyAvailableCredentials() async {
+        let (requests, _, _) = await authenticateWithRealFido(davinciAuthenticationJson(allowCredentialIDs: Self.signedAllowCredentialIDs),
+                                                              preferImmediatelyAvailableCredentials: true)
+
+        XCTAssertEqual(requests.count, 1, "Only the platform request should be built when preferring immediately available credentials")
+        let platformRequest = requests.first as? ASAuthorizationPlatformPublicKeyCredentialAssertionRequest
+        XCTAssertNotNil(platformRequest, "Platform assertion request was not created")
+        XCTAssertEqual(platformRequest?.allowedCredentials.map(\.credentialID), Self.allowCredentialBytes)
+    }
+
+    @MainActor
+    func testAuthenticationCollectorToFidoFailsBeforeAnyRequestWhenAllowCredentialIDIsNotBase64() async {
+        // A string id is passed through the collector untouched, so it reaches `Fido` undecoded.
+        let json = davinciAuthenticationJson(allowCredentials: [["type": "public-key", "id": "!!!"]])
+
+        let (requests, result, collector) = await authenticateWithRealFido(json)
+
+        XCTAssertTrue(requests.isEmpty, "No request should be created for an undecodable allowCredentials id")
+        guard case .failure(let error) = result else {
+            XCTFail("Expected FidoError.missingParameters, got \(result)")
+            return
+        }
+        XCTAssertEqual(error as? FidoError, .missingParameters("allowCredentials contains an id that is not valid base64"))
+        XCTAssertEqual(collector.errorCode, FidoConstants.ERROR_NOT_SUPPORTED,
+                       "The decode failure must be surfaced to the DaVinci flow as a collector error code")
+        XCTAssertTrue(collector.payload()?.isEmpty ?? false,
+                      "payload() must return the empty error shape the DaVinci flow expects")
+    }
+
     // MARK: - Trigger Tests
 
     func testTriggerIsParsedFromJson() {
