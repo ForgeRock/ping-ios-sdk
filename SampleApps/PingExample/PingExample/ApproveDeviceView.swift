@@ -205,8 +205,38 @@ struct ApproveDeviceView: View {
             errorMessage = "Invalid verification URL."
             return
         }
+        // The DaVinci device flow sends only the user_code from this URL and never the
+        // session token, so only the Journey path needs the pre-check.
+        if menuItem == .journeyDeviceApprove, let rejection = journeyApprovalRejection(url) {
+            errorMessage = rejection
+            return
+        }
         DeviceApproval.pendingVerificationUri = url
         path.append(menuItem)
+    }
+
+    /// Returns a user-facing message when the URL cannot be used for the Journey approval
+    /// flow, or nil when it may proceed. Mirrors the SDK's approval validation (https
+    /// scheme, host and effective port matching the Journey server URL) so an obvious
+    /// mismatch fails here with a clearer message before the journey starts; the SDK
+    /// guard remains the enforcement point.
+    private func journeyApprovalRejection(_ url: URL) -> String? {
+        guard url.scheme?.lowercased() == "https" else {
+            return "The verification URL must use https."
+        }
+        guard let serverUrl = ConfigurationManager.shared.selectedConfig(for: .journey)?.serverUrl,
+              let server = URL(string: serverUrl),
+              let serverHost = server.host, !serverHost.isEmpty else {
+            return "No Journey server URL is configured. Add one in Configurations."
+        }
+        guard url.host?.lowercased() == serverHost.lowercased() else {
+            return "The verification URL host does not match the configured Journey server."
+        }
+        let effectivePort: (URL) -> Int = { $0.port ?? ($0.scheme?.lowercased() == "https" ? 443 : 80) }
+        guard effectivePort(url) == effectivePort(server) else {
+            return "The verification URL port does not match the configured Journey server."
+        }
+        return nil
     }
 
     private func authorizeBrowser() {

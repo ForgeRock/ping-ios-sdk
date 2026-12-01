@@ -158,7 +158,7 @@ The PAR endpoint is discovered automatically from the OpenID configuration. If t
 
 ### Device Authorization Grant — approving device (RFC 8628)
 
-When this device is acting as the *approving* device for an [RFC 8628](https://datatracker.ietf.org/doc/html/rfc8628) device-flow request initiated elsewhere (e.g., a smart TV), pass the `verificationUriComplete` URL into `start(_:configure:)`. After the user authenticates through the Journey flow, the `OidcModule` extracts the `user_code` from the URL and POSTs it (with `decision=allow` and the SSO token as cookie) to that URL, approving the requesting device.
+When this device is acting as the *approving* device for an [RFC 8628](https://datatracker.ietf.org/doc/html/rfc8628) device-flow request initiated elsewhere (e.g., a smart TV), pass the `verificationUriComplete` URL into `start(_:configure:)`. After the user authenticates through the Journey flow, the `OidcModule` extracts the `user_code` from the URL and POSTs it (with `decision=allow` and the SSO token as cookie) to that URL, approving the requesting device. Before the POST, the SDK validates the URL: the scheme must be `https`, the host must match `JourneyConfig.serverUrl`'s host (case-insensitively), and the port must match the server's effective port (an explicit default port, such as `:443`, is accepted) — otherwise the approval is rejected with a `FailureNode(400, ...)` and no request is ever sent to that URL. The URL is consumed on use: if the approval is rejected or fails, pass `verificationUriComplete` again on the next `start(_:configure:)`.
 
 ```swift
 let node = await journey.start("Login") { options in

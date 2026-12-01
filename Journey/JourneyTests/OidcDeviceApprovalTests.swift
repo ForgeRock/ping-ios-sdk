@@ -29,9 +29,9 @@ final class OidcDeviceApprovalTests: XCTestCase, @unchecked Sendable {
     }
 
     // Builds a Journey with MockURLProtocol wired in. Device approval is built into OidcModule.
-    private func makeJourney() -> Journey {
+    private func makeJourney(serverUrl: String? = "https://openam.example.com/am") -> Journey {
         Journey.createJourney { journeyConfig in
-            journeyConfig.serverUrl = "https://openam.example.com/am"
+            journeyConfig.serverUrl = serverUrl
             journeyConfig.realm = "alpha"
             journeyConfig.cookie = "iPlanetDirectoryPro"
             journeyConfig.httpClient = MockURLProtocol.makeClient()
@@ -292,5 +292,187 @@ final class OidcDeviceApprovalTests: XCTestCase, @unchecked Sendable {
         } catch {
             XCTFail("Expected OidcError, got \(error)")
         }
+    }
+
+    // MARK: - Approval URI validation guard
+
+    // Counts the requests MockURLProtocol has seen targeting a given URL string.
+    private func requestCount(to urlString: String) -> Int {
+        MockURLProtocol.requestHistory.filter { $0.url?.absoluteString == urlString }.count
+    }
+
+    /// Asserts the error thrown by `driveSuccessHandlers` is the guard's `ApiError.error(400, _, reason)`
+    /// and that no request was made to the (rejected) verification URI.
+    private func assertApprovalRejected(journey: Journey, verificationUri: String, ssoToken: SSOTokenImpl) async {
+        var approvalRequestMade = false
+        MockURLProtocol.requestHandler = { request in
+            if request.url?.absoluteString == verificationUri {
+                approvalRequestMade = true
+            }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        do {
+            _ = try await driveSuccessHandlers(journey: journey, session: ssoToken)
+            XCTFail("Expected driveSuccessHandlers to throw for \(verificationUri)")
+        } catch let error as ApiError {
+            if case .error(let status, let json, let message) = error {
+                XCTAssertEqual(status, 400, "Expected 400 for \(message)")
+                XCTAssertTrue(json.isEmpty, "Expected empty json payload")
+                XCTAssertFalse(message.isEmpty, "Expected a rejection reason")
+            } else {
+                XCTFail("Expected ApiError.error, got \(error)")
+            }
+        } catch {
+            XCTFail("Expected ApiError, got \(error)")
+        }
+
+        XCTAssertFalse(approvalRequestMade, "No POST should be made to the rejected URL \(verificationUri)")
+        XCTAssertEqual(requestCount(to: verificationUri), 0)
+    }
+
+    func testApprovalRejectedWhenHostDoesNotMatchServerUrl() async throws {
+        let journey = makeJourney()
+        let verificationUri = "https://attacker.example.com/activate?user_code=ABCD-1234"
+        journey.sharedContext.set(
+            key: SharedContext.Keys.journeyVerificationUriCompleteKey,
+            value: verificationUri
+        )
+
+        await assertApprovalRejected(journey: journey, verificationUri: verificationUri, ssoToken: makeSSOToken())
+    }
+
+    func testApprovalRejectedWhenSchemeIsHttp() async throws {
+        let journey = makeJourney()
+        // Same host as serverUrl, but plain http must not carry the SSO token.
+        let verificationUri = "http://openam.example.com/activate?user_code=ABCD-1234"
+        journey.sharedContext.set(
+            key: SharedContext.Keys.journeyVerificationUriCompleteKey,
+            value: verificationUri
+        )
+
+        await assertApprovalRejected(journey: journey, verificationUri: verificationUri, ssoToken: makeSSOToken())
+    }
+
+    func testApprovalRejectedWhenPortDoesNotMatchServerUrl() async throws {
+        let journey = makeJourney()
+        // Same host and scheme, but a non-default port does not match serverUrl (no explicit port).
+        let verificationUri = "https://openam.example.com:8443/activate?user_code=ABCD-1234"
+        journey.sharedContext.set(
+            key: SharedContext.Keys.journeyVerificationUriCompleteKey,
+            value: verificationUri
+        )
+
+        await assertApprovalRejected(journey: journey, verificationUri: verificationUri, ssoToken: makeSSOToken())
+    }
+
+    func testApprovalAcceptedWithExplicitDefaultPort() async throws {
+        let journey = makeJourney()
+        // `:443` is the default https port, so it must normalize to match serverUrl (no explicit port).
+        let verificationUri = "https://openam.example.com:443/activate?user_code=ABCD-1234"
+        journey.sharedContext.set(
+            key: SharedContext.Keys.journeyVerificationUriCompleteKey,
+            value: verificationUri
+        )
+
+        var approvalRequestMade = false
+        MockURLProtocol.requestHandler = { request in
+            if request.url?.host?.lowercased() == "openam.example.com" && request.url?.path == "/activate" {
+                approvalRequestMade = true
+            }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let ssoToken = makeSSOToken()
+        _ = try await driveSuccessHandlers(journey: journey, session: ssoToken)
+
+        XCTAssertTrue(approvalRequestMade, "Expected a POST to the verificationUriComplete URL with explicit default port")
+    }
+
+    func testApprovalAcceptedWithUppercasedHost() async throws {
+        let journey = makeJourney()
+        // Same host as serverUrl but upper-cased — hostnames are case-insensitive (RFC 3986 §3.2.2).
+        let verificationUri = "https://OPENAM.EXAMPLE.COM/activate?user_code=ABCD-1234"
+        journey.sharedContext.set(
+            key: SharedContext.Keys.journeyVerificationUriCompleteKey,
+            value: verificationUri
+        )
+
+        var approvalRequestMade = false
+        MockURLProtocol.requestHandler = { request in
+            if request.url?.host?.lowercased() == "openam.example.com" && request.url?.path == "/activate" {
+                approvalRequestMade = true
+            }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let ssoToken = makeSSOToken()
+        _ = try await driveSuccessHandlers(journey: journey, session: ssoToken)
+
+        XCTAssertTrue(approvalRequestMade, "Expected a POST for an upper-cased but matching host")
+    }
+
+    func testApprovalRejectedWhenServerUrlIsNil() async throws {
+        // Without a usable serverUrl there is no legitimate approval destination — fail closed.
+        let journey = makeJourney(serverUrl: nil)
+        let verificationUri = "https://openam.example.com/activate?user_code=ABCD-1234"
+        journey.sharedContext.set(
+            key: SharedContext.Keys.journeyVerificationUriCompleteKey,
+            value: verificationUri
+        )
+
+        await assertApprovalRejected(journey: journey, verificationUri: verificationUri, ssoToken: makeSSOToken())
+    }
+
+    func testVerificationUriCompleteKeyIsConsumedAfterApproval() async throws {
+        let journey = makeJourney()
+        let verificationUri = "https://openam.example.com/activate?user_code=ABCD-1234"
+        journey.sharedContext.set(
+            key: SharedContext.Keys.journeyVerificationUriCompleteKey,
+            value: verificationUri
+        )
+
+        var approvalCount = 0
+        MockURLProtocol.requestHandler = { request in
+            if request.url?.absoluteString == verificationUri {
+                approvalCount += 1
+            }
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data())
+        }
+
+        let ssoToken = makeSSOToken()
+        _ = try await driveSuccessHandlers(journey: journey, session: ssoToken)
+        XCTAssertEqual(approvalCount, 1, "First success should POST the approval once")
+
+        // The key was consumed: a later success (e.g. after a resume or backchannel start on
+        // the same Journey instance) must not re-POST the approval.
+        _ = try await driveSuccessHandlers(journey: journey, session: ssoToken)
+        XCTAssertEqual(approvalCount, 1, "Second success must not re-POST the approval after the key was consumed")
+        XCTAssertNil(journey.sharedContext.get(key: SharedContext.Keys.journeyVerificationUriCompleteKey),
+                     "The verificationUriComplete key should be removed from shared context after approval")
+    }
+
+    func testApprovalUriRejectionRuleDirectly() {
+        let serverUrl = "https://openam.example.com/am"
+
+        // Passing URLs.
+        XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com/activate?user_code=X")!, serverUrl: serverUrl))
+        XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com:443/activate")!, serverUrl: serverUrl))
+        XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "https://OPENAM.EXAMPLE.COM/activate")!, serverUrl: serverUrl))
+
+        // Scheme must be https.
+        XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "http://openam.example.com/activate")!, serverUrl: serverUrl))
+
+        // Host must match exactly (no suffix allowance).
+        XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "https://attacker.example.com/activate")!, serverUrl: serverUrl))
+        XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "https://openam-attacker.example.com/activate")!, serverUrl: serverUrl))
+
+        // Port must match the server's effective port.
+        XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com:8443/activate")!, serverUrl: serverUrl))
+
+        // A serverUrl without a usable host fails closed.
+        XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com/activate")!, serverUrl: nil))
+        XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com/activate")!, serverUrl: "not a valid url %%%"))
+        XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com/activate")!, serverUrl: ""))
     }
 }
