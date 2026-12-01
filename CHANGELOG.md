@@ -20,6 +20,9 @@
 - Fixed query and form parameter encoding to preserve literal `+` characters and render nil-valued parameters as `name=` [SDKS-5423]
 - Fixed DaVinci passkey user ID and user handle encoding to ensure interoperability with browser-created passkeys [SDKS-5531]
 - Fixed DaVinci `timedOut` polling responses returning an unrecoverable `FailureNode` instead of a recoverable `ErrorNode`. **Upgrade note:** apps handling this timeout through `FailureNode` must now handle it through `ErrorNode`; `ErrorNode.continueNode` returns the polling form, so an app that renders it unconditionally will re-poll and resubmit after the timeout [SDKS-5095]
+- Fixed `Fido.authenticate` and `Fido.authenticateWithAutoFill` not restricting the passkey request to the server's `allowCredentials` list; the list now applies to the passkey and security-key requests in every ceremony mode. **Upgrade note:** an `allowCredentials` id that is not valid base64 or base64url now fails the call with `FidoError.missingParameters` before any system UI is shown [SDKS-5623]
+- Fixed `Fido` invoking its completion before cleaning up ceremony state on its failure, success and timeout paths, so a completion that synchronously starts a new ceremony is no longer invoked a second time with `.canceled` or has its new ceremony cleared [SDKS-5623]
+- Fixed a crash in the Journey FIDO callbacks and DaVinci FIDO collectors when a payload byte array (`challenge`, `user.id`, `allowCredentials` and `excludeCredentials` ids) contains values of 128...255. Signed (-128...127) and unsigned (0...255) byte values are accepted. **Upgrade note:** values outside -128...255 now fail the ceremony before any system UI is shown instead of crashing [SDKS-5623]
 
 #### Changed
 
