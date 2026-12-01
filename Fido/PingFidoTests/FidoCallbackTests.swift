@@ -520,4 +520,132 @@ class FidoCallbackTests: XCTestCase {
                        "ERROR::UnknownError:Missing parameters: allowCredentials contains an id that is not valid base64",
                        "A failure that is not a cancellation must still be reported on the mediated path")
     }
+
+    // MARK: - Out-of-Range Byte Array Tests
+
+    private struct ExcludeCredentialsRun {
+        let requests: [ASAuthorizationRequest]
+        let result: Result<[String: Any], Error>
+        let hiddenValueCallback: HiddenValueCallback
+    }
+
+    /// Runs the callback's `register(window:)` against a real `Fido` without system UI and returns the captured requests.
+    /// The pending ceremony is completed from the capture hook so that the call returns.
+    @MainActor
+    private func runRegistrationCallbackWithRealFido(excludeCredentialIDs: [[Int]]) async -> ExcludeCredentialsRun {
+        let callback = FidoRegistrationCallback()
+        let data: [String: Any] = [
+            FidoConstants.FIELD_CHALLENGE: "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            FidoConstants.FIELD_RELYING_PARTY_NAME: "Example Corp",
+            FidoConstants.FIELD_RELYING_PARTY_ID_INTERNAL: "example.com",
+            FidoConstants.FIELD_USER_ID: "testuser",
+            FidoConstants.FIELD_USER_NAME: "janedoe",
+            FidoConstants.FIELD_DISPLAY_NAME: "Jane Doe",
+            FidoConstants.FIELD_PUB_KEY_CRED_PARAMS_INTERNAL: [
+                [FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY, FidoConstants.FIELD_ALG: Int64(-7)]
+            ],
+            FidoConstants.FIELD_EXCLUDE_CREDENTIALS_INTERNAL: excludeCredentialIDs.map { id -> [String: Any] in
+                [FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY, FidoConstants.FIELD_ID: id]
+            }
+        ]
+        callback.initValue(name: FidoConstants.FIELD_DATA, value: data)
+
+        let hiddenValueCallback = HiddenValueCallback()
+        hiddenValueCallback.initValue(name: JourneyConstants.id, value: FidoConstants.WEB_AUTHN_OUTCOME)
+        callback.journey = Journey.createJourney()
+        callback.continueNode = MockContinueNode(callbacks: Callbacks([hiddenValueCallback]))
+
+        let fido = NoUIFido()
+        callback.fido = fido
+        var requests: [ASAuthorizationRequest] = []
+        fido.testRequestCapture = { [unowned fido] request in
+            requests.append(request)
+            let completion = fido.completion
+            fido.completion = nil
+            completion?(.failure(FidoError.canceled))
+        }
+
+        let result = await callback.register(window: MockASPresentationAnchor())
+        return ExcludeCredentialsRun(requests: requests, result: result, hiddenValueCallback: hiddenValueCallback)
+    }
+
+    func testFidoAuthenticationCallbackKeepsEntryWithoutIDWhenAByteValueIsOutOfRange() {
+        let callback = FidoAuthenticationCallback()
+        callback.initValue(name: FidoConstants.FIELD_DATA, value: [
+            FidoConstants.FIELD_CHALLENGE: "someChallenge",
+            FidoConstants.FIELD_ALLOW_CREDENTIALS_INTERNAL: [
+                [FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY, FidoConstants.FIELD_ID: [1, 2]],
+                [FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY, FidoConstants.FIELD_ID: [3, 256]]
+            ]
+        ] as [String: Any])
+
+        // The out-of-range entry stays in the list without an `id`, so no entry is dropped.
+        let allowCredentials = callback.publicKeyCredentialRequestOptions[FidoConstants.FIELD_ALLOW_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(allowCredentials?.count, 2)
+        XCTAssertEqual(allowCredentials?.first?[FidoConstants.FIELD_ID] as? String, "AQI=")
+        XCTAssertNil(allowCredentials?.last?[FidoConstants.FIELD_ID])
+    }
+
+    func testFidoRegistrationCallbackKeepsEntryWithoutIDWhenAByteValueIsOutOfRange() {
+        let callback = FidoRegistrationCallback()
+        callback.initValue(name: FidoConstants.FIELD_DATA, value: [
+            FidoConstants.FIELD_CHALLENGE: "someChallenge",
+            FidoConstants.FIELD_EXCLUDE_CREDENTIALS_INTERNAL: [
+                [FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY, FidoConstants.FIELD_ID: [1, 2]],
+                [FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY, FidoConstants.FIELD_ID: [3, -129]]
+            ]
+        ] as [String: Any])
+
+        // The out-of-range entry stays in the list without an `id`, so no entry is dropped.
+        let excludeCredentials = callback.publicKeyCredentialCreationOptions[FidoConstants.FIELD_EXCLUDE_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(excludeCredentials?.count, 2)
+        XCTAssertEqual(excludeCredentials?.first?[FidoConstants.FIELD_ID] as? String, "AQI=")
+        XCTAssertNil(excludeCredentials?.last?[FidoConstants.FIELD_ID])
+    }
+
+    @MainActor
+    func testFidoAuthenticationCallbackFailsBeforeAnyRequestWhenAnAllowCredentialByteIsOutOfRange() async {
+        for autoFill in [false, true] {
+            // The same options with every byte in range build a request, so each failure below is caused by the one bad value.
+            let control = await runCallbackWithRealFido(allowCredentialIDs: [[1, 2], [3, 255]], autoFill: autoFill)
+            XCTAssertFalse(control.requests.isEmpty, "Options with every byte in range must build a request (autoFill \(autoFill))")
+
+            // 256 and -129 are the nearest values outside -128...255.
+            for outOfRange in [256, -129] {
+                let context = "value \(outOfRange), autoFill \(autoFill)"
+                let run = await runCallbackWithRealFido(allowCredentialIDs: [[1, 2], [3, outOfRange]], autoFill: autoFill)
+
+                XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+                guard case .failure(let error) = run.result, case DecodingError.keyNotFound(let key, _) = error else {
+                    XCTFail("Expected the options to fail to decode for the missing id, got \(run.result) (\(context))")
+                    continue
+                }
+                XCTAssertEqual(key.stringValue, FidoConstants.FIELD_ID, context)
+                XCTAssertTrue(run.hiddenValueCallback.value.starts(with: "ERROR::UnknownError:"),
+                              "The failure must be reported to the server as an unknown error, got '\(run.hiddenValueCallback.value)' (\(context))")
+            }
+        }
+    }
+
+    @MainActor
+    func testFidoRegistrationCallbackFailsBeforeAnyRequestWhenAnExcludeCredentialByteIsOutOfRange() async {
+        // The same options with every byte in range build a request, so each failure below is caused by the one bad value.
+        let control = await runRegistrationCallbackWithRealFido(excludeCredentialIDs: [[1, 2], [3, 255]])
+        XCTAssertFalse(control.requests.isEmpty, "Options with every byte in range must build a request")
+
+        // 256 and -129 are the nearest values outside -128...255.
+        for outOfRange in [256, -129] {
+            let context = "value \(outOfRange)"
+            let run = await runRegistrationCallbackWithRealFido(excludeCredentialIDs: [[1, 2], [3, outOfRange]])
+
+            XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+            guard case .failure(let error) = run.result, case DecodingError.keyNotFound(let key, _) = error else {
+                XCTFail("Expected the options to fail to decode for the missing id, got \(run.result) (\(context))")
+                continue
+            }
+            XCTAssertEqual(key.stringValue, FidoConstants.FIELD_ID, context)
+            XCTAssertTrue(run.hiddenValueCallback.value.starts(with: "ERROR::UnknownError:"),
+                          "The failure must be reported to the server as an unknown error, got '\(run.hiddenValueCallback.value)' (\(context))")
+        }
+    }
 }

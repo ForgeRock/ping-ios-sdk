@@ -467,8 +467,11 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
         }
         logger?.e("Fido: Authorization failed", error: error)
         cancelTimeout()
-        completion?(.failure(error))
+        // Cleanup runs before the completion: a completion that synchronously starts a new ceremony
+        // must neither supersede this one again nor have the new ceremony's state wiped.
+        let pendingCompletion = completion
         cleanup()
+        pendingCompletion?(.failure(error))
     }
     
     // MARK: - Timeout Management
@@ -511,9 +514,13 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
             return
         }
         logger?.d("Fido: Operation timed out after \(Int(timeoutSeconds))s")
-        authorizationController?.cancel()
-        completion?(.failure(FidoError.timeout))
+        // Cleanup runs before the cancel and the completion, so the delegate's stale-controller guard
+        // ignores the cancel callback and a completion that starts a new ceremony is not undone.
+        let controller = authorizationController
+        let pendingCompletion = completion
         cleanup()
+        controller?.cancel()
+        pendingCompletion?(.failure(FidoError.timeout))
     }
     
     /// Cancels the timeout task if one is active
@@ -651,8 +658,9 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
                 FidoConstants.FIELD_ATTESTATION_OBJECT: credential.rawAttestationObject as Any,
                 FidoConstants.FIELD_AUTHENTICATOR_ATTACHMENT: attachmentValue,
             ]
-            completion?(.success(result))
+            let pendingCompletion = completion
             cleanup()
+            pendingCompletion?(.success(result))
         case let credential as ASAuthorizationPublicKeyCredentialAssertion:
             logger?.d("Fido: Processing authentication credential")
             // Determine authenticator attachment type for assertion
@@ -677,8 +685,9 @@ public class Fido: NSObject, ASAuthorizationControllerDelegate, ASAuthorizationC
                 FidoConstants.FIELD_USER_HANDLE: credential.userID ?? Data(),
                 FidoConstants.FIELD_AUTHENTICATOR_ATTACHMENT: attachmentValue
             ]
-            completion?(.success(result))
+            let pendingCompletion = completion
             cleanup()
+            pendingCompletion?(.success(result))
             
         default:
             break

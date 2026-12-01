@@ -597,13 +597,16 @@ class FidoCollectorTests: XCTestCase {
 
     // MARK: - Registration User ID Composition Tests
 
-    private func davinciRegistrationJson(userID: [Int], attachment: String? = nil) -> [String: Any] {
+    private func davinciRegistrationJson(userID: [Int], challenge: [Int] = [1, 2, 3, 4], excludeCredentialIDs: [[Int]]? = nil, attachment: String? = nil) -> [String: Any] {
         var options: [String: Any] = [
             "rp": ["id": "example.com", "name": "Example Corp"],
             "user": ["id": userID, "name": "janedoe", "displayName": "Jane Doe"],
-            "challenge": [1, 2, 3, 4],
+            "challenge": challenge,
             "pubKeyCredParams": [["type": "public-key", "alg": -7]]
         ]
+        if let excludeCredentialIDs {
+            options["excludeCredentials"] = excludeCredentialIDs.map { ["type": "public-key", "id": $0] }
+        }
         if let attachment {
             options["authenticatorSelection"] = ["authenticatorAttachment": attachment]
         }
@@ -613,7 +616,7 @@ class FidoCollectorTests: XCTestCase {
     /// Runs `register(window:)` against a real `Fido` without system UI and returns the captured requests.
     /// The pending ceremony is completed from the capture hook so that `register(window:)` returns.
     @MainActor
-    private func registerWithRealFido(_ json: [String: Any]) async -> (requests: [ASAuthorizationRequest], result: Result<[String: Any], Error>) {
+    private func registerWithRealFido(_ json: [String: Any]) async -> (requests: [ASAuthorizationRequest], result: Result<[String: Any], Error>, collector: FidoRegistrationCollector) {
         let fido = NoUIFido()
         let collector = FidoRegistrationCollector(with: json)
         collector.fido = fido
@@ -627,13 +630,13 @@ class FidoCollectorTests: XCTestCase {
         }
 
         let result = await collector.register(window: MockASPresentationAnchor())
-        return (requests, result)
+        return (requests, result, collector)
     }
 
     @MainActor
     func testRegistrationCollectorToFidoRegistersSignedByteUserIDAsRawBytesOnPlatformRequest() async {
         // Signed values -13, -102, 1 are the bytes F3 9A 01.
-        let (requests, _) = await registerWithRealFido(davinciRegistrationJson(userID: [-13, -102, 1], attachment: "platform"))
+        let (requests, _, _) = await registerWithRealFido(davinciRegistrationJson(userID: [-13, -102, 1], attachment: "platform"))
 
         XCTAssertEqual(requests.count, 1)
         let request = requests.first as? ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest
@@ -643,7 +646,7 @@ class FidoCollectorTests: XCTestCase {
 
     @MainActor
     func testRegistrationCollectorToFidoRegistersSignedByteUserIDAsRawBytesOnSecurityKeyRequest() async {
-        let (requests, _) = await registerWithRealFido(davinciRegistrationJson(userID: [-13, -102, 1], attachment: "cross-platform"))
+        let (requests, _, _) = await registerWithRealFido(davinciRegistrationJson(userID: [-13, -102, 1], attachment: "cross-platform"))
 
         XCTAssertEqual(requests.count, 1)
         let request = requests.first as? ASAuthorizationSecurityKeyPublicKeyCredentialRegistrationRequest
@@ -653,7 +656,7 @@ class FidoCollectorTests: XCTestCase {
 
     @MainActor
     func testRegistrationCollectorToFidoPreservesSignedByteEdgeValues() async {
-        let (requests, _) = await registerWithRealFido(davinciRegistrationJson(userID: [-128, 127, 0, -1], attachment: "platform"))
+        let (requests, _, _) = await registerWithRealFido(davinciRegistrationJson(userID: [-128, 127, 0, -1], attachment: "platform"))
 
         let request = requests.first as? ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest
         XCTAssertEqual(request?.userID, Data([0x80, 0x7F, 0x00, 0xFF]))
@@ -663,7 +666,7 @@ class FidoCollectorTests: XCTestCase {
     func testRegistrationCollectorToFidoPreservesUnsignedByteValues() async {
         // Values 128...255 arrive from serializers that emit unsigned bytes; the previous
         // Int8 conversion trapped on them.
-        let (requests, _) = await registerWithRealFido(davinciRegistrationJson(userID: [128, 255, 0, 200], attachment: "platform"))
+        let (requests, _, _) = await registerWithRealFido(davinciRegistrationJson(userID: [128, 255, 0, 200], attachment: "platform"))
 
         let request = requests.first as? ASAuthorizationPlatformPublicKeyCredentialRegistrationRequest
         XCTAssertEqual(request?.userID, Data([0x80, 0xFF, 0x00, 0xC8]))
@@ -709,11 +712,61 @@ class FidoCollectorTests: XCTestCase {
                       "payload() must return the empty error shape the DaVinci flow expects")
     }
 
+    func testRegistrationCollectorLeavesByteArraysUnchangedWhenAValueIsOutOfRange() {
+        let collector = FidoRegistrationCollector(with: davinciRegistrationJson(userID: [1, 256],
+                                                                                challenge: [1, -129],
+                                                                                excludeCredentialIDs: [[1, 2], [3, 256]]))
+
+        let options = collector.publicKeyCredentialCreationOptions
+        XCTAssertEqual((options["user"] as? [String: Any])?["id"] as? [Int], [1, 256])
+        XCTAssertEqual(options["challenge"] as? [Int], [1, -129])
+        // The in-range entry is converted and the out-of-range entry is kept, so no entry is dropped.
+        let excludeCredentials = options["excludeCredentials"] as? [[String: Any]]
+        XCTAssertEqual(excludeCredentials?.count, 2)
+        XCTAssertEqual(excludeCredentials?.first?["id"] as? String, "AQI=")
+        XCTAssertEqual(excludeCredentials?.last?["id"] as? [Int], [3, 256])
+    }
+
+    @MainActor
+    func testRegistrationCollectorToFidoFailsBeforeAnyRequestWhenAByteArrayValueIsOutOfRange() async {
+        // The same options with every byte in range build a request, so each failure below is caused by the one bad value.
+        let control = await registerWithRealFido(davinciRegistrationJson(userID: [1, 255, 3],
+                                                                         challenge: [1, 255],
+                                                                         excludeCredentialIDs: [[1, 2], [3, 255]],
+                                                                         attachment: "platform"))
+        XCTAssertFalse(control.requests.isEmpty, "Options with every byte in range must build a request")
+
+        // 256 and -129 are the nearest values outside -128...255.
+        for outOfRange in [256, -129] {
+            let cases: [(field: String, json: [String: Any])] = [
+                ("user.id", davinciRegistrationJson(userID: [1, outOfRange, 3], attachment: "platform")),
+                ("challenge", davinciRegistrationJson(userID: [1, 2], challenge: [1, outOfRange], attachment: "platform")),
+                ("excludeCredentials id", davinciRegistrationJson(userID: [1, 2], excludeCredentialIDs: [[1, 2], [3, outOfRange]], attachment: "platform"))
+            ]
+
+            for testCase in cases {
+                let context = "\(testCase.field) with value \(outOfRange)"
+                let (requests, result, collector) = await registerWithRealFido(testCase.json)
+
+                XCTAssertTrue(requests.isEmpty, "No request may be built (\(context))")
+                guard case .failure(let error) = result, case FidoError.unsupportedAction(let message) = error else {
+                    XCTFail("Expected the options to fail to decode and surface as an unknown error, got \(result) (\(context))")
+                    continue
+                }
+                XCTAssertTrue(message.hasPrefix("Unknown error: "), "Unexpected message '\(message)' (\(context))")
+                XCTAssertEqual(collector.errorCode, FidoConstants.ERROR_UNKNOWN, context)
+                XCTAssertEqual(collector.eventType(), FidoConstants.EVENT_TYPE_ACTION, context)
+                XCTAssertTrue(collector.payload()?.isEmpty ?? false, "payload() must return the empty error shape (\(context))")
+                XCTAssertNil(collector.attestationValue, context)
+            }
+        }
+    }
+
     // MARK: - Authentication Allow-List Tests
 
-    private func davinciAuthenticationJson(allowCredentials: [[String: Any]]?) -> [String: Any] {
+    private func davinciAuthenticationJson(allowCredentials: [[String: Any]]?, challenge: [Int] = [1, 2, 3, 4]) -> [String: Any] {
         var options: [String: Any] = [
-            "challenge": [1, 2, 3, 4],
+            "challenge": challenge,
             "rpId": "example.com"
         ]
         if let allowCredentials {
@@ -722,8 +775,8 @@ class FidoCollectorTests: XCTestCase {
         return [FidoConstants.FIELD_PUBLIC_KEY_CREDENTIAL_REQUEST_OPTIONS: options]
     }
 
-    private func davinciAuthenticationJson(allowCredentialIDs: [[Int]]?) -> [String: Any] {
-        davinciAuthenticationJson(allowCredentials: allowCredentialIDs?.map { ["type": "public-key", "id": $0] })
+    private func davinciAuthenticationJson(allowCredentialIDs: [[Int]]?, challenge: [Int] = [1, 2, 3, 4]) -> [String: Any] {
+        davinciAuthenticationJson(allowCredentials: allowCredentialIDs?.map { ["type": "public-key", "id": $0] }, challenge: challenge)
     }
 
     /// Runs `authenticate(window:)` against a real `Fido` without system UI and returns the captured requests.
@@ -823,6 +876,54 @@ class FidoCollectorTests: XCTestCase {
                        "The decode failure must be surfaced to the DaVinci flow as a collector error code")
         XCTAssertTrue(collector.payload()?.isEmpty ?? false,
                       "payload() must return the empty error shape the DaVinci flow expects")
+    }
+
+    func testAuthenticationCollectorLeavesByteArraysUnchangedWhenAValueIsOutOfRange() {
+        let collector = FidoAuthenticationCollector(with: davinciAuthenticationJson(allowCredentialIDs: [[1, 2], [3, 256]],
+                                                                                    challenge: [1, -129]))
+
+        let options = collector.publicKeyCredentialRequestOptions
+        XCTAssertEqual(options["challenge"] as? [Int], [1, -129])
+        // The in-range entry is converted and the out-of-range entry is kept, so no entry is dropped.
+        let allowCredentials = options["allowCredentials"] as? [[String: Any]]
+        XCTAssertEqual(allowCredentials?.count, 2)
+        XCTAssertEqual(allowCredentials?.first?["id"] as? String, "AQI=")
+        XCTAssertEqual(allowCredentials?.last?["id"] as? [Int], [3, 256])
+    }
+
+    @MainActor
+    func testAuthenticationCollectorToFidoFailsBeforeAnyRequestWhenAByteArrayValueIsOutOfRange() async {
+        for preferImmediatelyAvailableCredentials in [false, true] {
+            // The same options with every byte in range build a request, so each failure below is caused by the one bad value.
+            let control = await authenticateWithRealFido(davinciAuthenticationJson(allowCredentialIDs: [[1, 2], [3, 255]], challenge: [1, 255]),
+                                                         preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+            XCTAssertFalse(control.requests.isEmpty, "Options with every byte in range must build a request")
+
+            // 256 and -129 are the nearest values outside -128...255.
+            for outOfRange in [256, -129] {
+                let cases: [(field: String, json: [String: Any])] = [
+                    ("challenge", davinciAuthenticationJson(allowCredentialIDs: [[1, 2]], challenge: [1, outOfRange])),
+                    ("allowCredentials id", davinciAuthenticationJson(allowCredentialIDs: [[1, 2], [3, outOfRange]]))
+                ]
+
+                for testCase in cases {
+                    let context = "\(testCase.field) with value \(outOfRange), preferImmediatelyAvailableCredentials \(preferImmediatelyAvailableCredentials)"
+                    let (requests, result, collector) = await authenticateWithRealFido(testCase.json,
+                                                                                       preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+
+                    XCTAssertTrue(requests.isEmpty, "No request may be built (\(context))")
+                    guard case .failure(let error) = result, case FidoError.unsupportedAction(let message) = error else {
+                        XCTFail("Expected the options to fail to decode and surface as an unknown error, got \(result) (\(context))")
+                        continue
+                    }
+                    XCTAssertTrue(message.hasPrefix("Unknown error: "), "Unexpected message '\(message)' (\(context))")
+                    XCTAssertEqual(collector.errorCode, FidoConstants.ERROR_UNKNOWN, context)
+                    XCTAssertEqual(collector.eventType(), FidoConstants.EVENT_TYPE_ACTION, context)
+                    XCTAssertTrue(collector.payload()?.isEmpty ?? false, "payload() must return the empty error shape (\(context))")
+                    XCTAssertNil(collector.assertionValue, context)
+                }
+            }
+        }
     }
 
     // MARK: - Trigger Tests

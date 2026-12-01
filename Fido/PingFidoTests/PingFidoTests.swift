@@ -906,6 +906,189 @@ class PingFidoTests: XCTestCase {
         XCTAssertNotNil(fido.authorizationController, "The new ceremony's state must remain intact")
     }
 
+    // MARK: - Completion Re-entrancy
+
+    private static var reentrantAuthenticationOptions: [String: Any] {
+        [
+            "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            "rpId": "example.com"
+        ]
+    }
+
+    /// Records what the two ceremonies of a re-entrancy run completed with.
+    private final class ReentrantLog {
+        var firstResults: [Result<[String: Any], Error>] = []
+        var secondInvocations = 0
+    }
+
+    private struct ReentrantRun {
+        let fido: NoUIFido
+        let firstController: ASAuthorizationController
+        let firstGeneration: Int
+        let log: ReentrantLog
+    }
+
+    /// Starts ceremony A through `startFirst` on a fresh `NoUIFido`. The first time A's completion runs it
+    /// records the result and synchronously starts ceremony B on the same instance: an `authenticate`
+    /// ceremony, or an `authenticateWithAutoFill` ceremony when `autoFillSecondCeremony` is `true`.
+    @MainActor private func startCeremonyThatStartsAnotherFromItsCompletion(
+        autoFillSecondCeremony: Bool,
+        startFirst: (NoUIFido, @escaping (Result<[String: Any], Error>) -> Void) -> Void
+    ) throws -> ReentrantRun {
+        let fido = NoUIFido()
+        let log = ReentrantLog()
+        let window = UIWindow()
+
+        startFirst(fido) { result in
+            log.firstResults.append(result)
+            // A repeated invocation of this completion must not start further ceremonies.
+            guard log.firstResults.count == 1 else { return }
+            let secondCompletion: (Result<[String: Any], Error>) -> Void = { _ in log.secondInvocations += 1 }
+            if autoFillSecondCeremony {
+                fido.authenticateWithAutoFill(options: Self.reentrantAuthenticationOptions, window: window, completion: secondCompletion)
+            } else {
+                fido.authenticate(options: Self.reentrantAuthenticationOptions, window: window, completion: secondCompletion)
+            }
+        }
+        return ReentrantRun(fido: fido,
+                            firstController: try XCTUnwrap(fido.authorizationController),
+                            firstGeneration: fido.ceremonyGeneration,
+                            log: log)
+    }
+
+    /// Ceremony A must have completed exactly once, with no extra `.canceled`, and ceremony B must be in flight.
+    @MainActor private func assertFirstCompletedOnceAndSecondCeremonyIntact(_ run: ReentrantRun, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(run.log.firstResults.count, 1, "The first ceremony's completion must run exactly once (\(context))", file: file, line: line)
+        XCTAssertEqual(run.log.secondInvocations, 0, "The second ceremony must still be in flight (\(context))", file: file, line: line)
+        XCTAssertNotNil(run.fido.authorizationController, "The second ceremony's controller must survive (\(context))", file: file, line: line)
+        XCTAssertFalse(run.fido.authorizationController === run.firstController, "The second ceremony must have its own controller (\(context))", file: file, line: line)
+        XCTAssertNotNil(run.fido.completion, "The second ceremony's completion must survive (\(context))", file: file, line: line)
+        XCTAssertNotNil(run.fido.window, "The second ceremony's window must survive (\(context))", file: file, line: line)
+    }
+
+    @MainActor func testDelegateErrorCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        let delegateError = NSError(domain: ASAuthorizationError.errorDomain, code: ASAuthorizationError.failed.rawValue, userInfo: nil)
+
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                fido.authenticate(options: Self.reentrantAuthenticationOptions, window: UIWindow(), completion: completion)
+            }
+
+            run.fido.authorizationController(controller: run.firstController, didCompleteWithError: delegateError)
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .failure(let error)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with the delegate error (\(context))")
+                continue
+            }
+            XCTAssertEqual(error as NSError, delegateError, context)
+        }
+    }
+
+    @MainActor func testTimeoutCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                var options = Self.reentrantAuthenticationOptions
+                options["timeout"] = 60000
+                fido.authenticate(options: options, window: UIWindow(), completion: completion)
+            }
+
+            run.fido.fireTimeout(generation: run.firstGeneration)
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .failure(let error)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with a timeout (\(context))")
+                continue
+            }
+            XCTAssertEqual(error as? FidoError, .timeout, context)
+        }
+    }
+
+    @MainActor func testRegistrationSuccessCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                fido.register(options: registrationOptions(userID: "testuser", attachment: "platform"), window: UIWindow(), completion: completion)
+            }
+
+            run.fido.didComplete(with: MockASAuthorizationPlatformPublicKeyCredentialRegistration.make())
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .success(let response)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with the registration result (\(context))")
+                continue
+            }
+            XCTAssertEqual(response[FidoConstants.FIELD_RAW_ID] as? Data, Data("credentialID".utf8), context)
+        }
+    }
+
+    @MainActor func testAssertionSuccessCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                fido.authenticate(options: Self.reentrantAuthenticationOptions, window: UIWindow(), completion: completion)
+            }
+
+            run.fido.didComplete(with: MockASAuthorizationPlatformPublicKeyCredentialAssertion.make())
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .success(let response)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with the assertion result (\(context))")
+                continue
+            }
+            XCTAssertEqual(response[FidoConstants.FIELD_RAW_ID] as? Data, Data("credentialID".utf8), context)
+            XCTAssertEqual(response[FidoConstants.FIELD_USER_HANDLE] as? Data, Data("userID".utf8), context)
+        }
+    }
+
+    // MARK: - Server Byte Arrays
+
+    func testServerBytesAcceptsSignedAndUnsignedBoundaries() {
+        let cases: [(values: [Int], expected: [UInt8])] = [
+            ([-128], [0x80]),
+            ([-1], [0xFF]),
+            ([0], [0x00]),
+            ([127], [0x7F]),
+            ([128], [0x80]),
+            ([255], [0xFF]),
+            ([-13], [0xF3]),
+            ([200], [0xC8])
+        ]
+
+        for testCase in cases {
+            XCTAssertEqual(Data(serverBytes: testCase.values), Data(testCase.expected), "Unexpected bytes for \(testCase.values)")
+        }
+    }
+
+    func testServerBytesMapsEveryValueInRangeToItsByte() {
+        for value in -128...255 {
+            let expected = UInt8(value < 0 ? value + 256 : value)
+            XCTAssertEqual(Data(serverBytes: [value]), Data([expected]), "Unexpected byte for \(value)")
+        }
+    }
+
+    func testServerBytesRejectsValuesOutsideByteRange() {
+        for value in [-129, 256, Int.min, Int.max] {
+            XCTAssertNil(Data(serverBytes: [value]), "Value \(value) must be rejected")
+        }
+    }
+
+    func testServerBytesAcceptsMixedSignedAndUnsignedValues() {
+        XCTAssertEqual(Data(serverBytes: [-1, 200]), Data([0xFF, 0xC8]))
+    }
+
+    func testServerBytesRejectsAnArrayWithAnyOutOfRangeValue() {
+        for values in [[1, 256], [256, 1], [1, 256, 2], [-129, 5]] {
+            XCTAssertNil(Data(serverBytes: values), "\(values) must be rejected as a whole")
+        }
+    }
+
+    func testServerBytesEmptyArrayGivesEmptyData() {
+        XCTAssertEqual(Data(serverBytes: []), Data())
+    }
+
     func testFidoRegistrationCallbackTransform() {
         let callback = FidoRegistrationCallback()
         let input: [String: Any] = [

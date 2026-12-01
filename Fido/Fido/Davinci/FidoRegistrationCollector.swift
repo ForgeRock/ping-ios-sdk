@@ -151,6 +151,10 @@ public class FidoRegistrationCollector: AbstractFidoCollector, Closeable, @unche
     /// Transforms the FIDO registration request options from the server to the format expected by the `ASAuthorization` framework.
     ///
     /// This involves converting byte arrays for `user.id`, `challenge`, and `excludeCredentials` IDs to Base64 encoded strings.
+    /// Byte values are accepted as signed (-128...127) or unsigned (0...255).
+    ///
+    /// A byte array with a value outside that range is left as it is. `Fido.register` then fails to decode
+    /// the options, so no ceremony runs with a changed user ID, challenge or credential list.
     ///
     /// The output is the format of the local options consumed by `Fido.register` (standard base64 with
     /// padding), not the format sent back to the server, which is base64url without padding.
@@ -161,20 +165,16 @@ public class FidoRegistrationCollector: AbstractFidoCollector, Closeable, @unche
         var output = input
         
         if let user = output[FidoConstants.FIELD_USER] as? [String: Any] {
-            if let userId = user[FidoConstants.FIELD_ID] as? [Int] {
+            if let userId = user[FidoConstants.FIELD_ID] as? [Int],
+               let data = Data(serverBytes: userId) {
                 var newUser = user
-                // Server byte arrays arrive as signed values (-128...127) from Journey, or unsigned
-                // values (0...255) from other serializers. `UInt8(truncatingIfNeeded:)` takes the low
-                // 8 bits of either form (-13 → 0xF3, 200 → 0xC8) without trapping; the previous
-                // `UInt8(bitPattern: Int8($0))` conversion trapped on unsigned values of 128...255.
-                let data = Data(userId.map { UInt8(truncatingIfNeeded: $0) })
                 newUser[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 output[FidoConstants.FIELD_USER] = newUser
             }
         }
         
-        if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int] {
-            let data = Data(challenge.map { UInt8(truncatingIfNeeded: $0) })
+        if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int],
+           let data = Data(serverBytes: challenge) {
             output[FidoConstants.FIELD_CHALLENGE] = data.base64EncodedString()
         }
         
@@ -188,8 +188,8 @@ public class FidoRegistrationCollector: AbstractFidoCollector, Closeable, @unche
         if let excludeCredentials = output[FidoConstants.FIELD_EXCLUDE_CREDENTIALS] as? [[String: Any]] {
             let updatedCredentials = excludeCredentials.map { credential -> [String: Any] in
                 var newCredential = credential
-                if let id = newCredential[FidoConstants.FIELD_ID] as? [Int] {
-                    let data = Data(id.map { UInt8(truncatingIfNeeded: $0) })
+                if let id = newCredential[FidoConstants.FIELD_ID] as? [Int],
+                   let data = Data(serverBytes: id) {
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

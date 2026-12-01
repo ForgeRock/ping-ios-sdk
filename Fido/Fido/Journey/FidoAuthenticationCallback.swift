@@ -259,8 +259,10 @@ public class FidoAuthenticationCallback: FidoCallback, @unchecked Sendable {
                 if let type = credential[FidoConstants.FIELD_TYPE] as? String {
                     newCredential[FidoConstants.FIELD_TYPE] = type
                 }
-                if let idArray = credential[FidoConstants.FIELD_ID] as? [Int] {
-                    let data = Data(idArray.map { UInt8(truncatingIfNeeded: $0) })
+                // An id with a value outside the byte range is left out of the entry. `Fido.authenticate`
+                // then fails to decode the options, so no ceremony runs with a changed credential list.
+                if let idArray = credential[FidoConstants.FIELD_ID] as? [Int],
+                   let data = Data(serverBytes: idArray) {
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

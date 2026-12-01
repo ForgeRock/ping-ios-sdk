@@ -49,6 +49,11 @@ class MockASAuthorizationPlatformPublicKeyCredentialRegistration: ASAuthorizatio
     override var credentialID: Data {
         return "credentialID".data(using: .utf8)!
     }
+
+    /// Creates an instance through the Objective-C runtime, because `init()` is unavailable on the credential classes.
+    static func make() -> MockASAuthorizationPlatformPublicKeyCredentialRegistration {
+        (self as NSObject.Type).init() as! MockASAuthorizationPlatformPublicKeyCredentialRegistration
+    }
 }
 
 class MockASAuthorizationPlatformPublicKeyCredentialAssertion: ASAuthorizationPlatformPublicKeyCredentialAssertion, @unchecked Sendable {
@@ -70,6 +75,11 @@ class MockASAuthorizationPlatformPublicKeyCredentialAssertion: ASAuthorizationPl
     
     override var userID: Data {
         return "userID".data(using: .utf8)!
+    }
+
+    /// Creates an instance through the Objective-C runtime, because `init()` is unavailable on the credential classes.
+    static func make() -> MockASAuthorizationPlatformPublicKeyCredentialAssertion {
+        (self as NSObject.Type).init() as! MockASAuthorizationPlatformPublicKeyCredentialAssertion
     }
 }
 

@@ -189,10 +189,11 @@ public class FidoRegistrationCallback: FidoCallback, @unchecked Sendable {
                 if let type = credential[FidoConstants.FIELD_TYPE] as? String {
                     newCredential[FidoConstants.FIELD_TYPE] = type
                 }
-                if let idArray = credential[FidoConstants.FIELD_ID] as? [Int] {
-                    // Takes the low 8 bits of each value, so both signed (-128...127) and
-                    // unsigned (0...255) serializations decode correctly without trapping.
-                    let data = Data(idArray.map { UInt8(truncatingIfNeeded: $0) })
+                // Both signed (-128...127) and unsigned (0...255) serializations are accepted. An id with a
+                // value outside that range is left out of the entry, so `Fido.register` fails to decode the
+                // options instead of running with a changed credential list.
+                if let idArray = credential[FidoConstants.FIELD_ID] as? [Int],
+                   let data = Data(serverBytes: idArray) {
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential
