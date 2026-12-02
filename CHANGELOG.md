@@ -1,9 +1,3 @@
-## [Unreleased]
-
-#### Fixed
-
-- Fixed `Journey` device approval POSTing the SSO token to a `verificationUriComplete` that does not match the configured server. The SDK validates the URL at `start`, before any authentication request is made, and re-checks it before the approval POST: the scheme must be `https`, and the host and effective port must match `JourneyConfig.serverUrl`'s. **Upgrade note:** a `verificationUriComplete` whose scheme, host, or port does not match `JourneyConfig.serverUrl` now fails at `start` with a `FailureNode(400)` instead of authenticating and POSTing the approval, and the URL is consumed on use — pass it again on the next `start` after a failed or rejected approval [SDKS-5628]
-
 ## [2.3.0]
 
 #### Added
@@ -29,6 +23,7 @@
 - Fixed `Fido.authenticate` and `Fido.authenticateWithAutoFill` not restricting the passkey request to the server's `allowCredentials` list; the list now applies to the passkey and security-key requests in every ceremony mode. **Upgrade note:** an `allowCredentials` id that is not valid base64 or base64url now fails the call with `FidoError.missingParameters` before any system UI is shown [SDKS-5623]
 - Fixed `Fido` invoking its completion before cleaning up ceremony state on its failure, success and timeout paths, so a completion that synchronously starts a new ceremony is no longer invoked a second time with `.canceled` or has its new ceremony cleared [SDKS-5623]
 - Fixed a crash in the Journey FIDO callbacks and DaVinci FIDO collectors when a payload byte array (`challenge`, `user.id`, `allowCredentials` and `excludeCredentials` ids) contains values of 128...255. Signed (-128...127) and unsigned (0...255) byte values are accepted. **Upgrade note:** values outside -128...255 now fail the ceremony before any system UI is shown instead of crashing [SDKS-5623]
+- Fixed `Journey` device approval POSTing the SSO token to a `verificationUriComplete` that does not match the configured server. The SDK now validates the URL when `start` is called, before any authentication request is made, and again immediately before the approval POST: the scheme must be `https`, and the host and effective port must match `JourneyConfig.serverUrl`'s. **Upgrade note:** a `verificationUriComplete` that fails this check now makes `start` return a `FailureNode(400)` instead of authenticating (and, when the URL carried a `user_code`, POSTing the approval). The URL is also consumed once the approval is attempted — pass it again on the next `start` [SDKS-5628]
 
 #### Changed
 

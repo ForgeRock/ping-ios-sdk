@@ -28,7 +28,9 @@ public typealias Journey = Workflow
 ///   authorization response. Set this when the current device is acting as the approving device.
 ///   `OidcModule` reads this value from the workflow's shared context and uses it to extract
 ///   the `user_code` and POST approval to the verification URL after a successful
-///   Journey authentication.
+///   Journey authentication. The URL must use `https` and its host and effective port must
+///   match `JourneyConfig.serverUrl`; otherwise `start(_:configure:)` returns a `FailureNode`
+///   (status 400) before any request is made.
 public struct Options: Sendable {
     /// Whether to force authentication even when a valid session exists.
     public var forceAuth: Bool = false
@@ -39,6 +41,12 @@ public struct Options: Sendable {
     /// When set, `OidcModule` extracts the `user_code` query parameter from this URL and
     /// POSTs it (with `decision=allow` and the SSO token as cookie) to the verification URL
     /// after the user authenticates, thereby approving the requesting device.
+    ///
+    /// The URL is validated before anything is sent: the scheme must be `https`, and the host
+    /// and effective port must match `JourneyConfig.serverUrl`'s (an unusable `serverUrl` also
+    /// fails). A URL that fails validation makes `start(_:configure:)` return a `FailureNode`
+    /// (status 400) without making any request or changing the workflow's state. The URL is
+    /// consumed when the approval is attempted, so pass it again on the next `start`.
     public var verificationUriComplete: URL? = nil
 }
 
@@ -144,7 +152,9 @@ public extension Journey {
     /// - Parameters:
     ///   - journeyName: The name of the Journey (auth tree) to start.
     ///   - configure: Optional closure to modify `Options` before starting.
-    /// - Returns: The first `Node` returned by the Journey start.
+    /// - Returns: The first `Node` returned by the Journey start. When
+    ///   `Options.verificationUriComplete` fails validation, a `FailureNode` (status 400) is
+    ///   returned instead, before any request is made and without changing the workflow's state.
     func start(_ journeyName: String, configure: @Sendable (inout Options) -> Void = { _ in }) async -> Node {
         var options = Options()
         configure(&options)
@@ -152,17 +162,19 @@ public extension Journey {
             return FailureNode(cause: ApiError.error(400, [:], "JourneyConfig missing"))
         }
         
+        // RFC 8628 approving-device: validate before touching any shared state, so a rejected
+        // URL fails fast — before an authenticate request is made or the user is asked to
+        // sign in — and leaves the workflow exactly as it was. The success handler re-checks
+        // because the key is public and can also be set directly on `sharedContext`.
+        if let uri = options.verificationUriComplete,
+           let rejection = OidcModule.approvalUriRejection(uri, serverUrl: journeyConfig.serverUrl) {
+            config.logger.w("Journey: device approval rejected at start: \(rejection)", error: nil)
+            return FailureNode(cause: ApiError.error(400, [:], rejection))
+        }
+
         self.sharedContext.set(key: JourneyConstants.forceAuth, value: options.forceAuth)
         self.sharedContext.set(key: JourneyConstants.noSession, value: options.noSession)
         if let uri = options.verificationUriComplete {
-            // RFC 8628 approving-device: validate before storing so a rejected URL fails
-            // fast — before any authenticate request is made and before the user is asked
-            // to sign in. The success handler re-checks because this key is public and can
-            // also be set directly on sharedContext.
-            if let rejection = OidcModule.approvalUriRejection(uri, serverUrl: journeyConfig.serverUrl) {
-                config.logger.w("Journey: device approval rejected at start: \(rejection)", error: nil)
-                return FailureNode(cause: ApiError.error(400, [:], rejection))
-            }
             self.sharedContext.set(key: SharedContext.Keys.journeyVerificationUriCompleteKey, value: uri.absoluteString)
         } else {
             _ = self.sharedContext.removeValue(forKey: SharedContext.Keys.journeyVerificationUriCompleteKey)

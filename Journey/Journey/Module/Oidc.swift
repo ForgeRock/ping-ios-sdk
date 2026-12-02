@@ -151,7 +151,12 @@ extension SharedContext.Keys {
     
     /// The shared context key under which `Journey.start` stores the `verificationUriComplete`
     /// URL string. When set, `OidcModule.setup.success` posts approval to that URL after the
-    /// user authenticates, completing the RFC 8628 device authorization flow. The key is
-    /// consumed (removed) by that handler, so the URL must be passed again on the next `start`.
+    /// user authenticates, completing the RFC 8628 device authorization flow. The URL is
+    /// validated when `start(_:configure:)` stores it and again by that handler immediately
+    /// before the POST (`https` scheme; host and effective port equal to `JourneyConfig.serverUrl`'s),
+    /// so a value set directly on the shared context is checked too — in that case the session
+    /// has already been saved when the handler rejects it, and the caller receives a
+    /// `FailureNode` (status 400). The key is consumed (removed) by that handler, so the URL
+    /// must be passed again on the next `start`.
     public static let journeyVerificationUriCompleteKey = "com.pingidentity.journey.VerificationUriComplete"
 }

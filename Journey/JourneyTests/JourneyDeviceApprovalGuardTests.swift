@@ -18,9 +18,10 @@ import PingJourneyPlugin
 /// passed through the public `Journey.start(_:configure:)` is validated at `start`, before
 /// any authenticate request is made, and re-checked by `OidcModule`'s success handler
 /// before the approval POST carries the SSO token off the device. Unlike
-/// `OidcDeviceApprovalTests` (which drives the success handlers directly), these tests
-/// exercise the full `start` pipeline: start handlers, transport, transform, and success
-/// handlers.
+/// `OidcDeviceApprovalTests` (which drives the success handlers directly), these tests call
+/// the public `start` entry points: where a request is made they cover the real pipeline
+/// (start handlers, transport, transform, success handlers), and where validation fails
+/// at `start` they prove that no request is made.
 final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
 
     override func setUp() {
@@ -79,6 +80,8 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
         let journey = makeJourney()
         let verificationUri = URL(string: "https://attacker.example.com/activate?user_code=ABCD-1234")!
 
+        // Not reached while the start-time check works. It keeps a regression a clean
+        // assertion failure instead of an unhandled mock request.
         mockAuthenticateSuccess()
 
         let node = await journey.start("Login") { options in
@@ -104,14 +107,46 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
         // neither the authenticate call nor the approval POST reaches any host.
         XCTAssertTrue(MockURLProtocol.requestHistory.isEmpty,
                       "Expected no network traffic for a rejected verificationUriComplete, got \(MockURLProtocol.requestHistory.map { $0.url?.absoluteString ?? "" })")
+        // The rejected URL is validated before it is stored.
+        XCTAssertNil(journey.sharedContext.get(key: SharedContext.Keys.journeyVerificationUriCompleteKey),
+                     "A rejected verificationUriComplete must not be stored")
+    }
+
+    /// A rejected `start` is a no-op: it must not store the rejected URL, replace or clear an
+    /// approval URL stored by an earlier `start`, or overwrite the flags that a flow still in
+    /// progress reads when it continues.
+    func testRejectedStartLeavesExistingStateUntouched() async throws {
+        let journey = makeJourney()
+        let storedUri = "https://openam-sdks.forgeblocks.com/activate?user_code=WXYZ-9999"
+
+        // Not reached while the start-time check works (see the first test).
+        mockAuthenticateSuccess()
+        journey.sharedContext.set(key: SharedContext.Keys.journeyVerificationUriCompleteKey, value: storedUri)
+        journey.sharedContext.set(key: JourneyConstants.forceAuth, value: false)
+        journey.sharedContext.set(key: JourneyConstants.noSession, value: false)
+
+        let node = await journey.start("Login") { options in
+            options.forceAuth = true
+            options.noSession = true
+            options.verificationUriComplete = URL(string: "https://attacker.example.com/activate?user_code=ABCD-1234")
+        }
+
+        XCTAssertTrue(node is FailureNode, "Expected FailureNode but got \(type(of: node))")
+        XCTAssertEqual(journey.sharedContext.get(key: SharedContext.Keys.journeyVerificationUriCompleteKey) as? String, storedUri,
+                       "A rejected start must keep the approval URL stored by an earlier start")
+        XCTAssertEqual(journey.sharedContext.get(key: JourneyConstants.forceAuth) as? Bool, false,
+                       "A rejected start must not overwrite forceAuth")
+        XCTAssertEqual(journey.sharedContext.get(key: JourneyConstants.noSession) as? Bool, false,
+                       "A rejected start must not overwrite noSession")
+        XCTAssertTrue(MockURLProtocol.requestHistory.isEmpty, "A rejected start must make no request")
     }
 
     /// The success handler still re-checks when the shared-context key is set directly
-    /// outside `start(_:configure:)` (it is public). `start(_:configure:)` itself overwrites
-    /// or clears the key from the options, so the direct-set path reaches the sink through
-    /// `start(backchannelUri:)`, which leaves the key untouched: the authenticate call goes
-    /// through the pipeline, the sink rejects the URL, and the approval POST never reaches
-    /// the attacker host.
+    /// outside `start(_:configure:)` (it is public). A successful `start(_:configure:)` stores
+    /// or clears the key from its options, so the direct-set path reaches the sink through
+    /// `start(backchannelUri:)`, which does not run the start-time validation: the
+    /// authenticate call goes through the pipeline, the sink rejects the URL, and the
+    /// approval POST never reaches the attacker host.
     func testDirectlySetKeyIsStillRejectedAtSink() async throws {
         let journey = makeJourney()
         let verificationUri = "https://attacker.example.com/activate?user_code=ABCD-1234"
@@ -133,8 +168,8 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(status, 400)
         XCTAssertEqual(message, "verificationUriComplete host does not match JourneyConfig.serverUrl")
-        // The authenticate call went through the normal pipeline (start itself is not
-        // bypassed here — only the store-time validation is)…
+        // The authenticate call went through the normal pipeline (the backchannel entry
+        // point does not run the start-time validation)…
         XCTAssertTrue(MockURLProtocol.requestHistory.contains { $0.url?.path == authenticatePath },
                       "Expected an authenticate request to have been captured")
         // …but the approval POST never reached the attacker host.
