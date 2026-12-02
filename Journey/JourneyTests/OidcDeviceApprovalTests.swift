@@ -459,6 +459,10 @@ final class OidcDeviceApprovalTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com/activate?user_code=X")!, serverUrl: serverUrl))
         XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com:443/activate")!, serverUrl: serverUrl))
         XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "https://OPENAM.EXAMPLE.COM/activate")!, serverUrl: serverUrl))
+        // An explicit port on both sides matches (exercises the serverUrl port branch).
+        XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "https://openam.example.com:8443/activate")!, serverUrl: "https://openam.example.com:8443/am"))
+        // An uppercased scheme passes the case-insensitive scheme comparison.
+        XCTAssertNil(OidcModule.approvalUriRejection(URL(string: "HTTPS://openam.example.com/activate")!, serverUrl: serverUrl))
 
         // Scheme must be https.
         XCTAssertNotNil(OidcModule.approvalUriRejection(URL(string: "http://openam.example.com/activate")!, serverUrl: serverUrl))

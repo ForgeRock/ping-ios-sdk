@@ -161,7 +161,10 @@ extension SharedContext.Keys {
     ///
     /// How the entry points treat the key: `start(_:configure:)` stores a validated URL, or
     /// clears the key when no URL is given (a rejected URL changes nothing);
-    /// `start(backchannelUri:configure:)` clears it, because a backchannel flow never carries an
-    /// approval; `resume(_:configure:)` keeps it, so a suspended approval flow continues.
+    /// `start(backchannelUri:configure:)` clears it once its own validation passes — a call
+    /// rejected before the flow starts (host mismatch, missing parameters) leaves the key as it
+    /// was — because a backchannel flow never carries an approval; `resume(_:configure:)` keeps
+    /// it, so a suspended approval flow continues. The success handler removes the key on read,
+    /// whether or not the approval POST is ultimately attempted.
     public static let journeyVerificationUriCompleteKey = "com.pingidentity.journey.VerificationUriComplete"
 }

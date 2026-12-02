@@ -46,7 +46,8 @@ public struct Options: Sendable {
     /// and effective port must match `JourneyConfig.serverUrl`'s (an unusable `serverUrl` also
     /// fails). A URL that fails validation makes `start(_:configure:)` return a `FailureNode`
     /// (status 400) without making any request or changing the workflow's state. The URL is
-    /// consumed when the approval is attempted, so pass it again on the next `start`.
+    /// consumed by the success handler whether or not the approval POST is attempted, so pass
+    /// it again on the next `start`.
     public var verificationUriComplete: URL? = nil
 }
 
