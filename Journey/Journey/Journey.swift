@@ -155,6 +155,14 @@ public extension Journey {
         self.sharedContext.set(key: JourneyConstants.forceAuth, value: options.forceAuth)
         self.sharedContext.set(key: JourneyConstants.noSession, value: options.noSession)
         if let uri = options.verificationUriComplete {
+            // RFC 8628 approving-device: validate before storing so a rejected URL fails
+            // fast — before any authenticate request is made and before the user is asked
+            // to sign in. The success handler re-checks because this key is public and can
+            // also be set directly on sharedContext.
+            if let rejection = OidcModule.approvalUriRejection(uri, serverUrl: journeyConfig.serverUrl) {
+                config.logger.w("Journey: device approval rejected at start: \(rejection)", error: nil)
+                return FailureNode(cause: ApiError.error(400, [:], rejection))
+            }
             self.sharedContext.set(key: SharedContext.Keys.journeyVerificationUriCompleteKey, value: uri.absoluteString)
         } else {
             _ = self.sharedContext.removeValue(forKey: SharedContext.Keys.journeyVerificationUriCompleteKey)

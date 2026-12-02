@@ -15,11 +15,12 @@ import PingJourneyPlugin
 @testable import PingNetwork
 
 /// Integration tests for the RFC 8628 approving-device guard: a `verificationUriComplete`
-/// passed through the public `Journey.start(_:configure:)` must be validated by
-/// `OidcModule`'s success handler before the approval POST carries the SSO token off the
-/// device. Unlike `OidcDeviceApprovalTests` (which drives the success handlers directly),
-/// these tests exercise the full `start` pipeline: start handlers, transport, transform,
-/// and success handlers.
+/// passed through the public `Journey.start(_:configure:)` is validated at `start`, before
+/// any authenticate request is made, and re-checked by `OidcModule`'s success handler
+/// before the approval POST carries the SSO token off the device. Unlike
+/// `OidcDeviceApprovalTests` (which drives the success handlers directly), these tests
+/// exercise the full `start` pipeline: start handlers, transport, transform, and success
+/// handlers.
 final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
 
     override func setUp() {
@@ -99,7 +100,41 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(json.isEmpty, "Expected empty json payload")
         XCTAssertEqual(message, "verificationUriComplete host does not match JourneyConfig.serverUrl")
 
-        // The authenticate call went through the normal pipeline…
+        // Fails fast: the URL is validated at start, so no request leaves the device —
+        // neither the authenticate call nor the approval POST reaches any host.
+        XCTAssertTrue(MockURLProtocol.requestHistory.isEmpty,
+                      "Expected no network traffic for a rejected verificationUriComplete, got \(MockURLProtocol.requestHistory.map { $0.url?.absoluteString ?? "" })")
+    }
+
+    /// The success handler still re-checks when the shared-context key is set directly
+    /// outside `start(_:configure:)` (it is public). `start(_:configure:)` itself overwrites
+    /// or clears the key from the options, so the direct-set path reaches the sink through
+    /// `start(backchannelUri:)`, which leaves the key untouched: the authenticate call goes
+    /// through the pipeline, the sink rejects the URL, and the approval POST never reaches
+    /// the attacker host.
+    func testDirectlySetKeyIsStillRejectedAtSink() async throws {
+        let journey = makeJourney()
+        let verificationUri = "https://attacker.example.com/activate?user_code=ABCD-1234"
+
+        mockAuthenticateSuccess()
+        journey.sharedContext.set(key: SharedContext.Keys.journeyVerificationUriCompleteKey, value: verificationUri)
+
+        let backchannelUri = URL(string: "https://openam-sdks.forgeblocks.com/am/UI/Login?realm=%2F\(configRealm)&authIndexType=\(JourneyConstants.transaction)&authIndexValue=\(UUID().uuidString)")!
+        let node = await journey.start(backchannelUri: backchannelUri)
+
+        guard let failureNode = node as? FailureNode else {
+            XCTFail("Expected FailureNode but got \(type(of: node))")
+            return
+        }
+        guard let apiError = failureNode.cause as? ApiError,
+              case .error(let status, _, let message) = apiError else {
+            XCTFail("Expected ApiError cause but got \(failureNode.cause)")
+            return
+        }
+        XCTAssertEqual(status, 400)
+        XCTAssertEqual(message, "verificationUriComplete host does not match JourneyConfig.serverUrl")
+        // The authenticate call went through the normal pipeline (start itself is not
+        // bypassed here — only the store-time validation is)…
         XCTAssertTrue(MockURLProtocol.requestHistory.contains { $0.url?.path == authenticatePath },
                       "Expected an authenticate request to have been captured")
         // …but the approval POST never reached the attacker host.

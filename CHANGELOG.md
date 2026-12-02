@@ -2,7 +2,7 @@
 
 #### Fixed
 
-- Fixed `Journey` device approval POSTing the SSO token to a `verificationUriComplete` that does not match the configured server. The SDK now validates the URL before the approval POST: the scheme must be `https`, and the host and effective port must match `JourneyConfig.serverUrl`'s. **Upgrade note:** a `verificationUriComplete` whose scheme, host, or port does not match `JourneyConfig.serverUrl` now fails with a `FailureNode(400)` instead of POSTing the approval, and the URL is consumed on use — pass it again on the next `start` after a failed or rejected approval [SDKS-5628]
+- Fixed `Journey` device approval POSTing the SSO token to a `verificationUriComplete` that does not match the configured server. The SDK validates the URL at `start`, before any authentication request is made, and re-checks it before the approval POST: the scheme must be `https`, and the host and effective port must match `JourneyConfig.serverUrl`'s. **Upgrade note:** a `verificationUriComplete` whose scheme, host, or port does not match `JourneyConfig.serverUrl` now fails at `start` with a `FailureNode(400)` instead of authenticating and POSTing the approval, and the URL is consumed on use — pass it again on the next `start` after a failed or rejected approval [SDKS-5628]
 
 ## [2.3.0]
 
