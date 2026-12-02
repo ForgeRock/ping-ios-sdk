@@ -74,6 +74,47 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    /// The URL AM forwards for a backchannel flow; its host matches `serverUrl`.
+    private func makeBackchannelUri() -> URL {
+        URL(string: "https://openam-sdks.forgeblocks.com/am/UI/Login?realm=%2F\(configRealm)&authIndexType=\(JourneyConstants.transaction)&authIndexValue=\(UUID().uuidString)")!
+    }
+
+    /// A suspended-journey URI as passed to `resume`; only the `suspendedId` query item is used.
+    private func makeResumeUri() -> URL {
+        URL(string: "https://openam-sdks.forgeblocks.com/am?suspendedId=suspended-123")!
+    }
+
+    /// Counts the approval POSTs that reach `verificationUri` and answers the authenticate
+    /// calls: the first with a callback node (a flow the user leaves unfinished), every later
+    /// one with success.
+    private final class ApprovalProbe: @unchecked Sendable {
+        private let verificationUri: String
+        private var authenticateCalls = 0
+        private(set) var approvalCount = 0
+
+        init(verificationUri: String) {
+            self.verificationUri = verificationUri
+        }
+
+        func body(for request: URLRequest) -> [String: Any] {
+            let success: [String: Any] = ["tokenId": "test-token-id", "successUrl": "/am/console"]
+            if request.url?.absoluteString == verificationUri {
+                approvalCount += 1
+                return success
+            }
+            authenticateCalls += 1
+            return authenticateCalls == 1 ? ["authId": "test-auth-id", "callbacks": []] : success
+        }
+    }
+
+    private func mockUnfinishedThenSuccess(verificationUri: String) -> ApprovalProbe {
+        let probe = ApprovalProbe(verificationUri: verificationUri)
+        MockURLProtocol.requestHandler = { request in
+            try self.jsonResponse(statusCode: 200, url: request.url!, body: probe.body(for: request))
+        }
+        return probe
+    }
+
     // MARK: - Approval guard through the public start path
 
     func testStartApprovalRejectedWhenHostDoesNotMatchServerUrl() async throws {
@@ -142,11 +183,11 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
     }
 
     /// The success handler still re-checks when the shared-context key is set directly
-    /// outside `start(_:configure:)` (it is public). A successful `start(_:configure:)` stores
-    /// or clears the key from its options, so the direct-set path reaches the sink through
-    /// `start(backchannelUri:)`, which does not run the start-time validation: the
-    /// authenticate call goes through the pipeline, the sink rejects the URL, and the
-    /// approval POST never reaches the attacker host.
+    /// outside `start(_:configure:)` (it is public). `start(_:configure:)` stores or clears the
+    /// key from its options and `start(backchannelUri:)` clears it, so the direct-set path
+    /// reaches the sink through `resume(_:configure:)`, which leaves the key untouched and does
+    /// not run the start-time validation: the authenticate call goes through the pipeline, the
+    /// sink rejects the URL, and the approval POST never reaches the attacker host.
     func testDirectlySetKeyIsStillRejectedAtSink() async throws {
         let journey = makeJourney()
         let verificationUri = "https://attacker.example.com/activate?user_code=ABCD-1234"
@@ -154,8 +195,7 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
         mockAuthenticateSuccess()
         journey.sharedContext.set(key: SharedContext.Keys.journeyVerificationUriCompleteKey, value: verificationUri)
 
-        let backchannelUri = URL(string: "https://openam-sdks.forgeblocks.com/am/UI/Login?realm=%2F\(configRealm)&authIndexType=\(JourneyConstants.transaction)&authIndexValue=\(UUID().uuidString)")!
-        let node = await journey.start(backchannelUri: backchannelUri)
+        let node = await journey.resume(makeResumeUri())
 
         guard let failureNode = node as? FailureNode else {
             XCTFail("Expected FailureNode but got \(type(of: node))")
@@ -168,8 +208,8 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
         }
         XCTAssertEqual(status, 400)
         XCTAssertEqual(message, "verificationUriComplete host does not match JourneyConfig.serverUrl")
-        // The authenticate call went through the normal pipeline (the backchannel entry
-        // point does not run the start-time validation)…
+        // The authenticate call went through the normal pipeline (the resume entry point
+        // does not run the start-time validation)…
         XCTAssertTrue(MockURLProtocol.requestHistory.contains { $0.url?.path == authenticatePath },
                       "Expected an authenticate request to have been captured")
         // …but the approval POST never reached the attacker host.
@@ -230,10 +270,53 @@ final class JourneyDeviceApprovalGuardTests: XCTestCase, @unchecked Sendable {
 
         // A backchannel start on the same Journey instance reaches success again, but the
         // verification URI was consumed by the first approval and must not be re-POSTed.
-        let backchannelUri = URL(string: "https://openam-sdks.forgeblocks.com/am/UI/Login?realm=%2F\(configRealm)&authIndexType=\(JourneyConstants.transaction)&authIndexValue=\(UUID().uuidString)")!
-        let backchannelNode = await journey.start(backchannelUri: backchannelUri)
+        let backchannelNode = await journey.start(backchannelUri: makeBackchannelUri())
 
         XCTAssertTrue(backchannelNode is SuccessNode, "Expected SuccessNode but got \(type(of: backchannelNode))")
         XCTAssertEqual(approvalCount, 1, "The consumed verification URI must not be re-POSTed by a later start")
+    }
+
+    // MARK: - Pending approval URL across entry points
+
+    /// An approval URL left by a `start` that never reached success must not be posted by a
+    /// later backchannel flow on the same instance.
+    func testStartBackchannelDiscardsApprovalUrlLeftByUnfinishedStart() async throws {
+        let journey = makeJourney()
+        let verificationUri = "https://openam-sdks.forgeblocks.com/activate?user_code=ABCD-1234"
+        let probe = mockUnfinishedThenSuccess(verificationUri: verificationUri)
+
+        let unfinished = await journey.start("Login") { options in
+            options.verificationUriComplete = URL(string: verificationUri)
+        }
+        XCTAssertTrue(unfinished is JourneyContinueNode, "Expected JourneyContinueNode but got \(type(of: unfinished))")
+        XCTAssertEqual(journey.sharedContext.get(key: SharedContext.Keys.journeyVerificationUriCompleteKey) as? String, verificationUri,
+                       "The approval URL stays stored until a flow reaches success")
+
+        let backchannelNode = await journey.start(backchannelUri: makeBackchannelUri())
+
+        XCTAssertTrue(backchannelNode is SuccessNode, "Expected SuccessNode but got \(type(of: backchannelNode))")
+        XCTAssertEqual(probe.approvalCount, 0, "A backchannel flow must not approve the device from the unfinished start")
+        XCTAssertNil(journey.sharedContext.get(key: SharedContext.Keys.journeyVerificationUriCompleteKey),
+                     "Starting a backchannel flow must discard the pending approval URL")
+    }
+
+    /// `resume` keeps the pending approval URL: a suspended approval flow that is resumed still
+    /// completes the approval, once.
+    func testResumeAfterUnfinishedStartStillPostsApprovalOnce() async throws {
+        let journey = makeJourney()
+        let verificationUri = "https://openam-sdks.forgeblocks.com/activate?user_code=ABCD-1234"
+        let probe = mockUnfinishedThenSuccess(verificationUri: verificationUri)
+
+        let unfinished = await journey.start("Login") { options in
+            options.verificationUriComplete = URL(string: verificationUri)
+        }
+        XCTAssertTrue(unfinished is JourneyContinueNode, "Expected JourneyContinueNode but got \(type(of: unfinished))")
+
+        let resumed = await journey.resume(makeResumeUri())
+
+        XCTAssertTrue(resumed is SuccessNode, "Expected SuccessNode but got \(type(of: resumed))")
+        XCTAssertEqual(probe.approvalCount, 1, "A resumed approval flow must still post the approval, once")
+        XCTAssertNil(journey.sharedContext.get(key: SharedContext.Keys.journeyVerificationUriCompleteKey),
+                     "The approval consumes the stored URL")
     }
 }

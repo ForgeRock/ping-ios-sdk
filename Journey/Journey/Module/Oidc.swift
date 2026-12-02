@@ -158,5 +158,10 @@ extension SharedContext.Keys {
     /// has already been saved when the handler rejects it, and the caller receives a
     /// `FailureNode` (status 400). The key is consumed (removed) by that handler, so the URL
     /// must be passed again on the next `start`.
+    ///
+    /// How the entry points treat the key: `start(_:configure:)` stores a validated URL, or
+    /// clears the key when no URL is given (a rejected URL changes nothing);
+    /// `start(backchannelUri:configure:)` clears it, because a backchannel flow never carries an
+    /// approval; `resume(_:configure:)` keeps it, so a suspended approval flow continues.
     public static let journeyVerificationUriCompleteKey = "com.pingidentity.journey.VerificationUriComplete"
 }

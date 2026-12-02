@@ -188,6 +188,9 @@ public extension Journey {
     
     /// Resumes a Journey from a suspended URI with optional options configuration.
     ///
+    /// A pending `verificationUriComplete` from an earlier `start(_:configure:)` is kept, so a
+    /// suspended approval flow can still complete the approval when it is resumed.
+    ///
     /// - Parameters:
     ///   - uri: The resume URI containing the suspendedId parameter.
     ///   - configure: Optional closure to modify `Options` before resuming.
@@ -225,6 +228,10 @@ public extension Journey {
     /// validated against `JourneyConfig.serverUrl`'s host so a URI forwarded from an
     /// unexpected origin is rejected before its query parameters are trusted.
     ///
+    /// A backchannel flow never carries a device approval: any `verificationUriComplete` left by
+    /// an earlier `start(_:configure:)` that did not reach success is discarded when this method
+    /// starts the flow.
+    ///
     /// - Parameters:
     ///   - backchannelUri: The `redirectUri` received from the gateway.
     ///   - configure: Optional closure to set `Options` (e.g. `noSession`).
@@ -253,6 +260,12 @@ public extension Journey {
         else {
             return FailureNode(cause: ApiError.error(400, [:], "Invalid URI or missing authIndexType/authIndexValue"))
         }
+
+        // A backchannel flow never carries a device approval. Discard any approval URL left by an
+        // earlier `start(_:configure:)` that did not reach success, so this flow's success cannot
+        // approve a device the user never completed. `resume(_:configure:)` keeps the key because
+        // a resumed flow continues the same approval.
+        _ = self.sharedContext.removeValue(forKey: SharedContext.Keys.journeyVerificationUriCompleteKey)
 
         self.sharedContext.set(key: JourneyConstants.forceAuth, value: options.forceAuth)
         self.sharedContext.set(key: JourneyConstants.noSession, value: options.noSession)
