@@ -416,6 +416,229 @@ class PingFidoTests: XCTestCase {
         XCTAssertNil(fido.timeoutTask, "authenticateWithAutoFill must not schedule a timeout task")
     }
 
+    private static let allowedCredentialIDs = ["Y3JlZGVudGlhbElk", "+/+//g=="]
+    private static let allowedCredentialBytes = [Data("credentialId".utf8), Data([0xFB, 0xFF, 0xBF, 0xFE])]
+    private static let invalidAllowCredentialsError = FidoError.missingParameters("allowCredentials contains an id that is not valid base64")
+
+    private func authenticationOptions(allowCredentialIDs: [String]?, timeout: Int? = nil) -> [String: Any] {
+        var options: [String: Any] = [
+            "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            "rpId": "example.com"
+        ]
+        if let allowCredentialIDs {
+            options["allowCredentials"] = allowCredentialIDs.map { ["type": "public-key", "id": $0] }
+        }
+        if let timeout {
+            options["timeout"] = timeout
+        }
+        return options
+    }
+
+    private struct AuthenticateRun {
+        let fido: NoUIFido
+        let requests: [ASAuthorizationRequest]
+        let error: Error?
+
+        var platformRequest: ASAuthorizationPlatformPublicKeyCredentialAssertionRequest? {
+            requests.compactMap { $0 as? ASAuthorizationPlatformPublicKeyCredentialAssertionRequest }.first
+        }
+
+        var securityKeyRequest: ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest? {
+            requests.compactMap { $0 as? ASAuthorizationSecurityKeyPublicKeyCredentialAssertionRequest }.first
+        }
+    }
+
+    /// Runs `authenticate` on a fresh `NoUIFido`, so a ceremony left pending by one case is never
+    /// superseded by the next.
+    @MainActor private func runAuthenticate(options: [String: Any], preferImmediatelyAvailableCredentials: Bool = false) -> AuthenticateRun {
+        let fido = NoUIFido()
+        var requests: [ASAuthorizationRequest] = []
+        var error: Error?
+        fido.testRequestCapture = { requests.append($0) }
+
+        fido.authenticate(options: options, window: UIWindow(), preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials) { result in
+            if case .failure(let failure) = result {
+                error = failure
+            }
+        }
+        return AuthenticateRun(fido: fido, requests: requests, error: error)
+    }
+
+    /// Runs `authenticateWithAutoFill` on a fresh `NoUIFido`.
+    @MainActor private func runAuthenticateWithAutoFill(options: [String: Any]) -> AuthenticateRun {
+        let fido = NoUIFido()
+        var requests: [ASAuthorizationRequest] = []
+        var error: Error?
+        fido.testRequestCapture = { requests.append($0) }
+
+        fido.authenticateWithAutoFill(options: options, window: UIWindow()) { result in
+            if case .failure(let failure) = result {
+                error = failure
+            }
+        }
+        return AuthenticateRun(fido: fido, requests: requests, error: error)
+    }
+
+    /// A failed start must have run `cleanup()`: no controller, window, completion or timeout left behind.
+    @MainActor private func assertCeremonyCleanedUp(_ run: AuthenticateRun, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertNil(run.fido.timeoutTask, "No timeout task may be scheduled (\(context))", file: file, line: line)
+        XCTAssertNil(run.fido.authorizationController, "No authorization controller may remain (\(context))", file: file, line: line)
+        XCTAssertNil(run.fido.completion, "The completion must have been cleared (\(context))", file: file, line: line)
+        XCTAssertNil(run.fido.window, "The window must have been cleared (\(context))", file: file, line: line)
+    }
+
+    @MainActor func testAuthenticatePlatformRequestCarriesAllowedCredentials() {
+        let run = runAuthenticate(options: authenticationOptions(allowCredentialIDs: Self.allowedCredentialIDs))
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.requests.count, 2, "Both platform and security-key requests should be built by default")
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+        XCTAssertEqual(run.securityKeyRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+    }
+
+    @MainActor func testAuthenticatePlatformRequestCarriesAllowedCredentialsWhenPreferringImmediatelyAvailableCredentials() {
+        let run = runAuthenticate(options: authenticationOptions(allowCredentialIDs: Self.allowedCredentialIDs),
+                                  preferImmediatelyAvailableCredentials: true)
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.requests.count, 1, "Only the platform request should be built when preferring immediately available credentials")
+        XCTAssertNil(run.securityKeyRequest)
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+    }
+
+    @MainActor func testAuthenticatePlatformRequestIsUnrestrictedWhenAllowCredentialsAbsentOrEmpty() {
+        let unrestrictedLists: [[String]?] = [nil, []]
+
+        for allowCredentialIDs in unrestrictedLists {
+            let options = authenticationOptions(allowCredentialIDs: allowCredentialIDs)
+            let context = "allowCredentials \(String(describing: allowCredentialIDs))"
+
+            let defaultRun = runAuthenticate(options: options)
+            XCTAssertNil(defaultRun.error, context)
+            XCTAssertEqual(defaultRun.requests.count, 1, "Only the platform request should be built without an allow-list (\(context))")
+            XCTAssertNil(defaultRun.securityKeyRequest, context)
+            XCTAssertEqual(defaultRun.platformRequest?.allowedCredentials.isEmpty, true, context)
+
+            let immediateRun = runAuthenticate(options: options, preferImmediatelyAvailableCredentials: true)
+            XCTAssertNil(immediateRun.error, context)
+            XCTAssertEqual(immediateRun.requests.count, 1, context)
+            XCTAssertEqual(immediateRun.platformRequest?.allowedCredentials.isEmpty, true, context)
+        }
+    }
+
+    @MainActor func testAuthenticateAllowCredentialsAcceptBase64URLAndUnpaddedIDs() {
+        let cases: [(input: String, expected: Data)] = [
+            ("-_-_", Data([0xFB, 0xFF, 0xBF])),
+            ("-_8", Data([0xFB, 0xFF])),
+            ("+/8", Data([0xFB, 0xFF])),
+            ("+/8=", Data([0xFB, 0xFF]))
+        ]
+
+        for testCase in cases {
+            let run = runAuthenticate(options: authenticationOptions(allowCredentialIDs: [testCase.input]))
+
+            XCTAssertNil(run.error, "Unexpected failure for ID \(testCase.input)")
+            XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), [testCase.expected], "Unexpected platform credential bytes for ID \(testCase.input)")
+            XCTAssertEqual(run.securityKeyRequest?.allowedCredentials.map(\.credentialID), [testCase.expected], "Unexpected security-key credential bytes for ID \(testCase.input)")
+        }
+    }
+
+    @MainActor func testAuthenticateUndecodableAllowCredentialIDFailsWithoutStartingCeremony() {
+        // Characters outside the alphabet, a lone character (invalid length), an empty ID (zero bytes)
+        // and embedded or trailing whitespace are all rejected.
+        let undecodableLists: [[String]] = [["!!!"], ["a"], [""], ["dGVz dHVz"], ["dGVzdHVz\n"], ["!!!", "a", ""]]
+
+        for preferImmediatelyAvailableCredentials in [false, true] {
+            for allowCredentialIDs in undecodableLists {
+                // A timeout is requested so that a leaked timeout task would be visible.
+                let options = authenticationOptions(allowCredentialIDs: allowCredentialIDs, timeout: 60000)
+                let run = runAuthenticate(options: options, preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+                let context = "allowCredentials \(allowCredentialIDs), preferImmediatelyAvailableCredentials \(preferImmediatelyAvailableCredentials)"
+
+                // The fixed message also proves the offending ID is not echoed.
+                XCTAssertEqual(run.error as? FidoError, Self.invalidAllowCredentialsError, context)
+                XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+                assertCeremonyCleanedUp(run, context)
+            }
+        }
+    }
+
+    @MainActor func testAuthenticateMixedValidAndUndecodableAllowCredentialIDsFails() {
+        // A valid entry must not rescue the list: no request may carry a narrowed allow-list.
+        let mixedLists: [[String]] = [["Y3JlZGVudGlhbElk", "!!!"], ["!!!", "Y3JlZGVudGlhbElk"]]
+
+        for preferImmediatelyAvailableCredentials in [false, true] {
+            for allowCredentialIDs in mixedLists {
+                let options = authenticationOptions(allowCredentialIDs: allowCredentialIDs, timeout: 60000)
+                let run = runAuthenticate(options: options, preferImmediatelyAvailableCredentials: preferImmediatelyAvailableCredentials)
+                let context = "allowCredentials \(allowCredentialIDs), preferImmediatelyAvailableCredentials \(preferImmediatelyAvailableCredentials)"
+
+                XCTAssertEqual(run.error as? FidoError, Self.invalidAllowCredentialsError, context)
+                XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+                assertCeremonyCleanedUp(run, context)
+            }
+        }
+    }
+
+    @MainActor func testAuthenticateInvalidChallengeIsReportedBeforeAllowCredentialsValidation() {
+        // "a" leaves a single base64 character, which cannot be decoded as a challenge.
+        var options = authenticationOptions(allowCredentialIDs: ["!!!"])
+        options["challenge"] = "a"
+
+        let run = runAuthenticate(options: options)
+
+        XCTAssertEqual(run.error as? FidoError, .invalidChallenge)
+        XCTAssertTrue(run.requests.isEmpty)
+        assertCeremonyCleanedUp(run, "invalid challenge")
+    }
+
+    @MainActor func testAuthenticateWithAutoFillPlatformRequestCarriesAllowedCredentials() {
+        let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: Self.allowedCredentialIDs))
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.requests.count, 1, "Only a single platform request should be built for autofill-assisted authentication")
+        XCTAssertNil(run.securityKeyRequest)
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), Self.allowedCredentialBytes)
+        #if os(iOS) && !targetEnvironment(macCatalyst)
+        let controller = run.fido.authorizationController as? MockASAuthorizationController
+        XCTAssertEqual(controller?.performAutoFillAssistedRequestsCalled, true, "The autofill-assisted entry point should call performAutoFillAssistedRequests, not the modal performRequests")
+        #endif
+    }
+
+    @MainActor func testAuthenticateWithAutoFillPlatformRequestIsUnrestrictedWhenAllowCredentialsAbsentOrEmpty() {
+        let unrestrictedLists: [[String]?] = [nil, []]
+
+        for allowCredentialIDs in unrestrictedLists {
+            let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: allowCredentialIDs))
+            let context = "allowCredentials \(String(describing: allowCredentialIDs))"
+
+            XCTAssertNil(run.error, context)
+            XCTAssertEqual(run.requests.count, 1, context)
+            XCTAssertNil(run.securityKeyRequest, context)
+            XCTAssertEqual(run.platformRequest?.allowedCredentials.isEmpty, true, context)
+        }
+    }
+
+    @MainActor func testAuthenticateWithAutoFillAllowCredentialsAcceptBase64URLIDs() {
+        let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: ["-_-_"]))
+
+        XCTAssertNil(run.error)
+        XCTAssertEqual(run.platformRequest?.allowedCredentials.map(\.credentialID), [Data([0xFB, 0xFF, 0xBF])])
+    }
+
+    @MainActor func testAuthenticateWithAutoFillUndecodableAllowCredentialIDFailsWithoutStartingCeremony() {
+        let undecodableLists: [[String]] = [["!!!"], [""], ["Y3JlZGVudGlhbElk", "a"]]
+
+        for allowCredentialIDs in undecodableLists {
+            let run = runAuthenticateWithAutoFill(options: authenticationOptions(allowCredentialIDs: allowCredentialIDs))
+            let context = "allowCredentials \(allowCredentialIDs)"
+
+            XCTAssertEqual(run.error as? FidoError, Self.invalidAllowCredentialsError, context)
+            XCTAssertTrue(run.requests.isEmpty, "No request may be built (\(context))")
+            assertCeremonyCleanedUp(run, context)
+        }
+    }
+
     @MainActor func testCancelWithNoInFlightCeremonyIsNoOp() {
         fido.cancel()
 
@@ -599,6 +822,56 @@ class PingFidoTests: XCTestCase {
         XCTAssertFalse(capturedRequests.isEmpty, "register()'s own request(s) should have been captured")
     }
 
+    @MainActor func testRegisterEarlyFailureCompletionRunsAfterCleanupSoReentrantCeremonySurvives() {
+        // The three register() early-failure paths must run cleanup() before invoking the
+        // completion: a completion that synchronously starts a new ceremony would otherwise
+        // have its state wiped by the trailing cleanup. The challenge, user.id and
+        // no-suitable-requests paths are pinned together — they share the same ordering.
+        let window = UIWindow()
+        let authOptions: [String: Any] = [
+            "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            "rpId": "example.com"
+        ]
+        let cases: [(options: [String: Any], expectedError: FidoError, context: String)] = [
+            ([
+                "rp": ["id": "example.com", "name": "Example Corp"],
+                "user": ["id": "testuser", "name": "testuser", "displayName": "Test User"],
+                "challenge": "a",
+                "pubKeyCredParams": [["type": "public-key", "alg": -7]]
+            ], .invalidChallenge, "invalid challenge"),
+            ([
+                "rp": ["id": "example.com", "name": "Example Corp"],
+                "user": ["id": "!!!", "name": "testuser", "displayName": "Test User"],
+                "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+                "pubKeyCredParams": [["type": "public-key", "alg": -7]]
+            ], .missingParameters("user.id is not valid base64"), "invalid user.id"),
+            ([
+                "rp": ["id": "example.com", "name": "Example Corp"],
+                "user": ["id": "testuser", "name": "testuser", "displayName": "Test User"],
+                "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+                "pubKeyCredParams": [["type": "public-key", "alg": -7]],
+                "authenticatorSelection": ["authenticatorAttachment": "platform", "requireResidentKey": false]
+            ], .unsupportedAction("No suitable authentication methods available"), "no suitable requests")
+        ]
+
+        for testCase in cases {
+            let fido = NoUIFido()
+            var registerError: Error?
+            fido.register(options: testCase.options, window: window, userIDEncoding: .base64) { result in
+                if case .failure(let failure) = result {
+                    registerError = failure
+                }
+                // Start a new ceremony synchronously from within the failure completion.
+                fido.authenticate(options: authOptions, window: window) { _ in }
+            }
+
+            XCTAssertEqual(registerError as? FidoError, testCase.expectedError, testCase.context)
+            XCTAssertNotNil(fido.authorizationController, "The re-entrant ceremony's controller must survive (\(testCase.context))")
+            XCTAssertNotNil(fido.completion, "The re-entrant ceremony's completion must survive (\(testCase.context))")
+            XCTAssertNotNil(fido.window, "The re-entrant ceremony's window must survive (\(testCase.context))")
+        }
+    }
+
     @MainActor func testStaleTimeoutAfterSupersessionIsIgnored() {
         // The timeout task's `Task.isCancelled` check runs off-actor; it can pass a moment before
         // a supersede lands on the MainActor. fireTimeout(generation:) must re-check the
@@ -631,6 +904,189 @@ class PingFidoTests: XCTestCase {
 
         XCTAssertNil(secondResult, "The stale timeout must not touch the new ceremony's completion")
         XCTAssertNotNil(fido.authorizationController, "The new ceremony's state must remain intact")
+    }
+
+    // MARK: - Completion Re-entrancy
+
+    private static var reentrantAuthenticationOptions: [String: Any] {
+        [
+            "challenge": "IrmRP2U3shw3plwrICzAkw/yupRI60s2dnGhfwExd/o=",
+            "rpId": "example.com"
+        ]
+    }
+
+    /// Records what the two ceremonies of a re-entrancy run completed with.
+    private final class ReentrantLog {
+        var firstResults: [Result<[String: Any], Error>] = []
+        var secondInvocations = 0
+    }
+
+    private struct ReentrantRun {
+        let fido: NoUIFido
+        let firstController: ASAuthorizationController
+        let firstGeneration: Int
+        let log: ReentrantLog
+    }
+
+    /// Starts ceremony A through `startFirst` on a fresh `NoUIFido`. The first time A's completion runs it
+    /// records the result and synchronously starts ceremony B on the same instance: an `authenticate`
+    /// ceremony, or an `authenticateWithAutoFill` ceremony when `autoFillSecondCeremony` is `true`.
+    @MainActor private func startCeremonyThatStartsAnotherFromItsCompletion(
+        autoFillSecondCeremony: Bool,
+        startFirst: (NoUIFido, @escaping (Result<[String: Any], Error>) -> Void) -> Void
+    ) throws -> ReentrantRun {
+        let fido = NoUIFido()
+        let log = ReentrantLog()
+        let window = UIWindow()
+
+        startFirst(fido) { result in
+            log.firstResults.append(result)
+            // A repeated invocation of this completion must not start further ceremonies.
+            guard log.firstResults.count == 1 else { return }
+            let secondCompletion: (Result<[String: Any], Error>) -> Void = { _ in log.secondInvocations += 1 }
+            if autoFillSecondCeremony {
+                fido.authenticateWithAutoFill(options: Self.reentrantAuthenticationOptions, window: window, completion: secondCompletion)
+            } else {
+                fido.authenticate(options: Self.reentrantAuthenticationOptions, window: window, completion: secondCompletion)
+            }
+        }
+        return ReentrantRun(fido: fido,
+                            firstController: try XCTUnwrap(fido.authorizationController),
+                            firstGeneration: fido.ceremonyGeneration,
+                            log: log)
+    }
+
+    /// Ceremony A must have completed exactly once, with no extra `.canceled`, and ceremony B must be in flight.
+    @MainActor private func assertFirstCompletedOnceAndSecondCeremonyIntact(_ run: ReentrantRun, _ context: String, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(run.log.firstResults.count, 1, "The first ceremony's completion must run exactly once (\(context))", file: file, line: line)
+        XCTAssertEqual(run.log.secondInvocations, 0, "The second ceremony must still be in flight (\(context))", file: file, line: line)
+        XCTAssertNotNil(run.fido.authorizationController, "The second ceremony's controller must survive (\(context))", file: file, line: line)
+        XCTAssertFalse(run.fido.authorizationController === run.firstController, "The second ceremony must have its own controller (\(context))", file: file, line: line)
+        XCTAssertNotNil(run.fido.completion, "The second ceremony's completion must survive (\(context))", file: file, line: line)
+        XCTAssertNotNil(run.fido.window, "The second ceremony's window must survive (\(context))", file: file, line: line)
+    }
+
+    @MainActor func testDelegateErrorCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        let delegateError = NSError(domain: ASAuthorizationError.errorDomain, code: ASAuthorizationError.failed.rawValue, userInfo: nil)
+
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                fido.authenticate(options: Self.reentrantAuthenticationOptions, window: UIWindow(), completion: completion)
+            }
+
+            run.fido.authorizationController(controller: run.firstController, didCompleteWithError: delegateError)
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .failure(let error)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with the delegate error (\(context))")
+                continue
+            }
+            XCTAssertEqual(error as NSError, delegateError, context)
+        }
+    }
+
+    @MainActor func testTimeoutCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                var options = Self.reentrantAuthenticationOptions
+                options["timeout"] = 60000
+                fido.authenticate(options: options, window: UIWindow(), completion: completion)
+            }
+
+            run.fido.fireTimeout(generation: run.firstGeneration)
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .failure(let error)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with a timeout (\(context))")
+                continue
+            }
+            XCTAssertEqual(error as? FidoError, .timeout, context)
+        }
+    }
+
+    @MainActor func testRegistrationSuccessCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                fido.register(options: registrationOptions(userID: "testuser", attachment: "platform"), window: UIWindow(), completion: completion)
+            }
+
+            run.fido.didComplete(with: MockASAuthorizationPlatformPublicKeyCredentialRegistration.make())
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .success(let response)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with the registration result (\(context))")
+                continue
+            }
+            XCTAssertEqual(response[FidoConstants.FIELD_RAW_ID] as? Data, Data("credentialID".utf8), context)
+        }
+    }
+
+    @MainActor func testAssertionSuccessCompletionRunsAfterCleanupSoReentrantCeremonySurvives() throws {
+        for autoFillSecondCeremony in [false, true] {
+            let context = "autofill second ceremony \(autoFillSecondCeremony)"
+            let run = try startCeremonyThatStartsAnotherFromItsCompletion(autoFillSecondCeremony: autoFillSecondCeremony) { fido, completion in
+                fido.authenticate(options: Self.reentrantAuthenticationOptions, window: UIWindow(), completion: completion)
+            }
+
+            run.fido.didComplete(with: MockASAuthorizationPlatformPublicKeyCredentialAssertion.make())
+
+            assertFirstCompletedOnceAndSecondCeremonyIntact(run, context)
+            guard case .success(let response)? = run.log.firstResults.first else {
+                XCTFail("Expected the first ceremony to complete with the assertion result (\(context))")
+                continue
+            }
+            XCTAssertEqual(response[FidoConstants.FIELD_RAW_ID] as? Data, Data("credentialID".utf8), context)
+            XCTAssertEqual(response[FidoConstants.FIELD_USER_HANDLE] as? Data, Data("userID".utf8), context)
+        }
+    }
+
+    // MARK: - Server Byte Arrays
+
+    func testServerBytesAcceptsSignedAndUnsignedBoundaries() {
+        let cases: [(values: [Int], expected: [UInt8])] = [
+            ([-128], [0x80]),
+            ([-1], [0xFF]),
+            ([0], [0x00]),
+            ([127], [0x7F]),
+            ([128], [0x80]),
+            ([255], [0xFF]),
+            ([-13], [0xF3]),
+            ([200], [0xC8])
+        ]
+
+        for testCase in cases {
+            XCTAssertEqual(Data(serverBytes: testCase.values), Data(testCase.expected), "Unexpected bytes for \(testCase.values)")
+        }
+    }
+
+    func testServerBytesMapsEveryValueInRangeToItsByte() {
+        for value in -128...255 {
+            let expected = UInt8(value < 0 ? value + 256 : value)
+            XCTAssertEqual(Data(serverBytes: [value]), Data([expected]), "Unexpected byte for \(value)")
+        }
+    }
+
+    func testServerBytesRejectsValuesOutsideByteRange() {
+        for value in [-129, 256, Int.min, Int.max] {
+            XCTAssertNil(Data(serverBytes: [value]), "Value \(value) must be rejected")
+        }
+    }
+
+    func testServerBytesAcceptsMixedSignedAndUnsignedValues() {
+        XCTAssertEqual(Data(serverBytes: [-1, 200]), Data([0xFF, 0xC8]))
+    }
+
+    func testServerBytesRejectsAnArrayWithAnyOutOfRangeValue() {
+        for values in [[1, 256], [256, 1], [1, 256, 2], [-129, 5]] {
+            XCTAssertNil(Data(serverBytes: values), "\(values) must be rejected as a whole")
+        }
+    }
+
+    func testServerBytesEmptyArrayGivesEmptyData() {
+        XCTAssertEqual(Data(serverBytes: []), Data())
     }
 
     func testFidoRegistrationCallbackTransform() {
@@ -668,6 +1124,48 @@ class PingFidoTests: XCTestCase {
         // Add more assertions here
     }
     
+    func testFidoAuthenticationCallbackTransformsCredentialIDsFromSignedAndUnsignedBytes() {
+        // Values 128...255 arrive from serializers that emit unsigned bytes; the previous
+        // Int8 conversion trapped on them. Signed values keep decoding to the same bytes.
+        let callback = FidoAuthenticationCallback()
+        let input: [String: Any] = [
+            FidoConstants.FIELD_CHALLENGE: "someChallenge",
+            FidoConstants.FIELD_RELYING_PARTY_ID_INTERNAL: "example.com",
+            FidoConstants.FIELD_ALLOW_CREDENTIALS_INTERNAL: [
+                ["type": "public-key", "id": [200, 255]],
+                ["type": "public-key", "id": [-13, -102, 1]]
+            ]
+        ]
+
+        let output = callback.transform(input)
+
+        let allowCredentials = output[FidoConstants.FIELD_ALLOW_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(allowCredentials?.map { $0[FidoConstants.FIELD_ID] as? String }, ["yP8=", "85oB"])
+    }
+
+    func testFidoRegistrationCallbackTransformsExcludeCredentialIDsFromSignedAndUnsignedBytes() {
+        let callback = FidoRegistrationCallback()
+        let input: [String: Any] = [
+            FidoConstants.FIELD_CHALLENGE: "someChallenge",
+            FidoConstants.FIELD_RELYING_PARTY_ID_INTERNAL: "example.com",
+            FidoConstants.FIELD_USER_ID: "testuser",
+            FidoConstants.FIELD_USER_NAME: "testuser",
+            FidoConstants.FIELD_DISPLAY_NAME: "Test User",
+            FidoConstants.FIELD_PUB_KEY_CRED_PARAMS_INTERNAL: [
+                ["type": "public-key", "alg": -7]
+            ],
+            FidoConstants.FIELD_EXCLUDE_CREDENTIALS_INTERNAL: [
+                ["type": "public-key", "id": [200, 255]],
+                ["type": "public-key", "id": [-13, -102, 1]]
+            ]
+        ]
+
+        let output = callback.transform(input)
+
+        let excludeCredentials = output[FidoConstants.FIELD_EXCLUDE_CREDENTIALS] as? [[String: Any]]
+        XCTAssertEqual(excludeCredentials?.map { $0[FidoConstants.FIELD_ID] as? String }, ["yP8=", "85oB"])
+    }
+
     func testHandleError() {
         let callback = FidoCallback()
         let journey = Journey.createJourney()

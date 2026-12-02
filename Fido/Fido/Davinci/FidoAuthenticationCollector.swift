@@ -161,14 +161,17 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
     /// Transforms the FIDO authentication request options from the server to the format expected by the `ASAuthorization` framework.
     ///
     /// This involves converting byte arrays for `challenge` and `allowCredentials` IDs to Base64 encoded strings.
+    ///
+    /// A byte array with a value outside -128...255 is left as it is. `Fido.authenticate` then fails to
+    /// decode the options, so no ceremony runs with a changed challenge or credential list.
     /// - Parameter input: The dictionary of options received from the server.
     /// - Returns: A transformed dictionary of options.
     private func transform(_ input: [String: Any]) -> [String: Any] {
         logger.d("Transforming FIDO authentication request options")
         var output = input
         
-        if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int] {
-            let data = Data(challenge.map { UInt8(bitPattern: Int8($0)) })
+        if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int],
+           let data = Data(serverBytes: challenge) {
             output[FidoConstants.FIELD_CHALLENGE] = data.base64EncodedString()
         }
         
@@ -180,8 +183,8 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
         if let allowCredentials = output[FidoConstants.FIELD_ALLOW_CREDENTIALS] as? [[String: Any]] {
             let updatedCredentials = allowCredentials.map { credential -> [String: Any] in
                 var newCredential = credential
-                if let id = newCredential[FidoConstants.FIELD_ID] as? [Int] {
-                    let data = Data(id.map { UInt8(bitPattern: Int8($0)) })
+                if let id = newCredential[FidoConstants.FIELD_ID] as? [Int],
+                   let data = Data(serverBytes: id) {
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

@@ -3,13 +3,30 @@
 //  FidoModels.swift
 //  Fido
 //
-//  Copyright (c) 2025 Ping Identity Corporation. All rights reserved.
+//  Copyright (c) 2025 - 2026 Ping Identity Corporation. All rights reserved.
 //
 //  This software may be modified and distributed under the terms
 //  of the MIT license. See the LICENSE file for details.
 //
 
 import Foundation
+
+extension Data {
+    /// Creates data from a byte array that the server serialized as integers.
+    ///
+    /// Serializers emit the same byte either as a signed value (-128...127) or as an unsigned value
+    /// (0...255), so both ranges are accepted and map to the same byte (-13 and 243 both give `0xF3`).
+    /// Returns `nil` if any value is outside -128...255. Such a value is not a byte, and wrapping it would
+    /// silently produce different bytes than the server sent.
+    ///
+    /// - Parameter values: The integer values of the bytes.
+    init?(serverBytes values: [Int]) {
+        guard values.allSatisfy({ (-128...255).contains($0) }) else {
+            return nil
+        }
+        self.init(values.map { UInt8(truncatingIfNeeded: $0) })
+    }
+}
 
 /// Represents the options for creating a new public key credential.
 public struct PublicKeyCredentialCreationOptions: Codable {
