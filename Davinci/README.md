@@ -19,7 +19,7 @@ DaVinci is a flexible iOS module for Authentication and Authorization, utilizing
 
 ### Installation
 
-To integrate the module into your iOS project, add the following dependency to your `Package.swift` or `Podfile` file.
+To integrate the module into your iOS project, add the following dependency to your `Package.swift` file.
 
 #### Swift Package Manager
 
@@ -31,11 +31,7 @@ dependencies: [
 
 Then add the `PingDavinci` product to your target's dependencies.
 
-#### CocoaPods
-
-```ruby
-pod 'PingDavinci', '~> <version>'
-```
+In an app project without a `Package.swift`, use File → Add Package Dependencies… with the repository URL and select the module's product.
 
 ### Import the Module
 
@@ -276,8 +272,10 @@ Collectors have a `validate()` method to validate the input value. The `validate
 For example, to validate the `TextCollector` input value, you can use the following code:
 
 ```swift
-var result: [ValidationError] = = textCollector.validate()
+var result: [ValidationError] = textCollector.validate()
 ```
+
+`validate()` checks the value against the server's `validation.regex` the way PingOne Forms does, as a JavaScript `RegExp.test`. The pattern is not anchored and matches if it is found anywhere in the value, so `[0-9]+` accepts `abc1` and `1234` and rejects `abc`. Anchor the pattern with `^...$` to require the entire value: `^[0-9]+$` accepts only `1234`. The pattern is evaluated with `NSRegularExpression` (ICU), so edge cases such as `$` also matching before a trailing newline, or `\d` matching non-ASCII digits, differ from JavaScript. A pattern that does not compile is ignored.
 
 | ValidationError | Description                                                                                                                                                                                               |
 |-----------------|:----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
@@ -286,7 +284,7 @@ var result: [ValidationError] = = textCollector.validate()
 | .maxRepeat       | Indicates that the maxRepeatedCharacters policy requirement is not met. The MaxRepeat error specifies the maximum allowed repetitions of a character.                                                     |
 | .minCharacters   | Indicates that the minCharacters password policy requirement is not met.                                                                                                                                  |
 | .required        | Indicates that the input value has not been supplied, but is required.                                                                                                                                    |
-| .regex           | Indicates that the input value does not match the required pattern. The Regex error contains the required regular expression.                                                                             |
+| .regexError      | Indicates that the input value does not match the `validation.regex` pattern. The error carries the server-provided error message.                                                                        |
 
 ### Error Handling
 

@@ -19,7 +19,7 @@ This module provides FIDO functionality for the Ping Orchestration SDK for iOS, 
 
 ### Installation
 
-To integrate the module into your iOS project, add the following dependency to your `Package.swift` or `Podfile` file.
+To integrate the module into your iOS project, add the following dependency to your `Package.swift` file.
 
 #### Swift Package Manager
 
@@ -31,11 +31,7 @@ dependencies: [
 
 Then add the `PingFido` product to your target's dependencies.
 
-#### CocoaPods
-
-```ruby
-pod 'PingFido', '~> <version>'
-```
+In an app project without a `Package.swift`, use File → Add Package Dependencies… with the repository URL and select the module's product.
 
 ### Import the Module
 
@@ -112,6 +108,14 @@ func handleDaVinciFido(json: [String: Any]) {
     }
 }
 ```
+
+#### Passkeys created by earlier SDK versions
+
+Passkeys registered through DaVinci with SDK 2.2.0 and earlier stored the user ID as the UTF-8 text of its base64 form instead of the raw bytes supplied by DaVinci. Registrations made with the current SDK store the raw bytes. Passkeys created with the previous user ID do not interoperate with passkeys created in a browser for the same user.
+
+The authenticator user ID of an existing passkey cannot be changed after creation, so those passkeys keep the previous user ID. Registering the passkey again is the only way to obtain a passkey with the corrected user ID. Because the authentication collector now returns the `userHandle` as base64url of the raw bytes, signing in with a passkey created by an earlier SDK version may now fail the server's user handle check. Apps should detect a failed passkey sign-in and prompt affected users to delete the old passkey and register a new one.
+
+Registration requires the DaVinci `user.id` to be a base64 or base64url string of the raw bytes, which is what the DaVinci FIDO2 connector supplies. A `user.id` that is not valid base64 fails with a registration error instead of being registered as text, and any passkey created that way by an earlier SDK version must be registered again.
 
 ### Trigger behaviour
 
@@ -212,6 +216,16 @@ func handleJourneyNode(node: Node) {
     }
 }
 ```
+
+### Allowed credentials
+
+When the server sends a non-empty `allowCredentials` list, it restricts the credentials that can be used to sign in:
+
+- The passkey request issued by `authenticate` (in both the default and `preferImmediatelyAvailableCredentials` modes) and by `authenticateWithAutoFill` only accepts the listed credentials.
+- Outside `preferImmediatelyAvailableCredentials`, the security-key request issued by `authenticate` is restricted to the same list.
+- An absent or empty list applies no restriction.
+
+Each credential `id` must be a non-empty base64 or base64url string, padded or unpadded. If any `id` cannot be decoded, the call fails with `FidoError.missingParameters` before any system UI is shown. DaVinci reports this as `NotSupportedError` and Journey reports it as `UnknownError`.
 
 ## License
 
