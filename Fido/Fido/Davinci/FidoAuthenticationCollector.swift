@@ -70,6 +70,11 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
     ///
     /// This method uses the `fido.authenticate` method to perform the authentication ceremony.
     /// On success, it constructs and stores the `assertionValue`, then returns it.
+    ///
+    /// Every binary field of the `assertionValue` (`id`, `rawId`, `clientDataJSON`,
+    /// `authenticatorData`, `signature`, `userHandle`) is encoded as base64url without padding.
+    /// The `userHandle` key is omitted when the authenticator returns none, and
+    /// `authenticatorAttachment` reports the type of the authenticator that was used.
     /// - Parameters:
     ///   - window: The `ASPresentationAnchor` to present the FIDO UI.
     ///   - preferImmediatelyAvailableCredentials: When `true`, restricts the ceremony to
@@ -114,18 +119,28 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
             }
             
             // 3. Construct the assertionValue payload
-            let userIDString = String(decoding: userHandleData, as: UTF8.self)
+            //    Every binary field sent to the server is base64url without padding.
+            //    The attachment is the one reported by the authenticator ceremony; it falls back to
+            //    "platform" only when the response does not include one.
+            let authenticatorAttachment = response[FidoConstants.FIELD_AUTHENTICATOR_ATTACHMENT] as? String ?? FidoConstants.FIELD_AUTHENTICATOR_ATTACHMENT_PLATFORM
+            var assertionResponse: [String: Any] = [
+                FidoConstants.FIELD_AUTHENTICATOR_DATA: authenticatorData.base64URLEncodedString(),
+                FidoConstants.FIELD_CLIENT_DATA_JSON: clientData.base64URLEncodedString(),
+                FidoConstants.FIELD_SIGNATURE: signatureData.base64URLEncodedString()
+            ]
+            // The user handle is the raw user ID bytes stored at registration, not text, so it is encoded
+            // as bytes rather than interpreted as a string. The key is left out when the authenticator
+            // returned no handle, instead of sending an empty value.
+            if !userHandleData.isEmpty {
+                assertionResponse[FidoConstants.FIELD_USER_HANDLE] = userHandleData.base64URLEncodedString()
+            }
+            // `id` and `rawId` carry the same value because both are the credential ID, in the same encoding.
             let newAssertionValue: [String: Any] = [
                 FidoConstants.FIELD_ID: credIDData.base64URLEncodedString(),
-                FidoConstants.FIELD_RAW_ID: credIDData.base64EncodedString(),
-                FidoConstants.FIELD_AUTHENTICATOR_ATTACHMENT: "platform",
+                FidoConstants.FIELD_RAW_ID: credIDData.base64URLEncodedString(),
+                FidoConstants.FIELD_AUTHENTICATOR_ATTACHMENT: authenticatorAttachment,
                 FidoConstants.FIELD_TYPE: FidoConstants.FIELD_PUB_KEY,
-                FidoConstants.FIELD_RESPONSE: [
-                    FidoConstants.FIELD_AUTHENTICATOR_DATA: authenticatorData.base64URLEncodedString(),
-                    FidoConstants.FIELD_CLIENT_DATA_JSON: clientData.base64URLEncodedString(),
-                    FidoConstants.FIELD_SIGNATURE: signatureData.base64URLEncodedString(),
-                    FidoConstants.FIELD_USER_HANDLE: userIDString
-                ]
+                FidoConstants.FIELD_RESPONSE: assertionResponse
             ]
             
             logger.d("assertionValue object created successfully")
@@ -146,14 +161,17 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
     /// Transforms the FIDO authentication request options from the server to the format expected by the `ASAuthorization` framework.
     ///
     /// This involves converting byte arrays for `challenge` and `allowCredentials` IDs to Base64 encoded strings.
+    ///
+    /// A byte array with a value outside -128...255 is left as it is. `Fido.authenticate` then fails to
+    /// decode the options, so no ceremony runs with a changed challenge or credential list.
     /// - Parameter input: The dictionary of options received from the server.
     /// - Returns: A transformed dictionary of options.
     private func transform(_ input: [String: Any]) -> [String: Any] {
         logger.d("Transforming FIDO authentication request options")
         var output = input
         
-        if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int] {
-            let data = Data(challenge.map { UInt8(bitPattern: Int8($0)) })
+        if let challenge = output[FidoConstants.FIELD_CHALLENGE] as? [Int],
+           let data = Data(serverBytes: challenge) {
             output[FidoConstants.FIELD_CHALLENGE] = data.base64EncodedString()
         }
         
@@ -165,8 +183,8 @@ public class FidoAuthenticationCollector: AbstractFidoCollector, Closeable, @unc
         if let allowCredentials = output[FidoConstants.FIELD_ALLOW_CREDENTIALS] as? [[String: Any]] {
             let updatedCredentials = allowCredentials.map { credential -> [String: Any] in
                 var newCredential = credential
-                if let id = newCredential[FidoConstants.FIELD_ID] as? [Int] {
-                    let data = Data(id.map { UInt8(bitPattern: Int8($0)) })
+                if let id = newCredential[FidoConstants.FIELD_ID] as? [Int],
+                   let data = Data(serverBytes: id) {
                     newCredential[FidoConstants.FIELD_ID] = data.base64EncodedString()
                 }
                 return newCredential

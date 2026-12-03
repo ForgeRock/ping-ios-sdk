@@ -71,13 +71,13 @@ enum MenuSection: CaseIterable, Identifiable {
     var items: [MenuItem] {
         switch self {
         case .authentication:
-            return [.davinci, .journey, .backchannel, .oidc, .device]
+            return [.davinci, .journey, .backchannel, .oidc, .oidcRar, .device]
         case .userManagement:
             return [.token, .user, .deviceManagement, .logout]
         case .mfa:
             return [.qrScanner, .oathAccounts, .pushAccounts, .pushNotifications]
         case .pingOneMFA:
-            return [.pingOneMFAScanner, .pingOneMFAAccounts, .pingOneMFAOtp, .pingOneMFAPayload, .pingOneMFADavinciPairing]
+            return [.pingOneMFAScanner, .pingOneMFAAccounts, .pingOneMFAOtp, .pingOneMFAPayload, .pingOneMFADavinciPairing, .pingOneMFADavinciAuthorization]
         case .developerTools:
             return [.deviceInfo, .logger, .storage, .bindingKeys, .migration, .configuration]
         }
@@ -90,6 +90,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
     case journey = "Journey"
     case backchannel = "Backchannel"
     case oidc = "OIDC (Web)"
+    case oidcRar = "OIDC RAR"
     case device = "Device Flow"
     case oathAccounts = "OATH"
     case pushAccounts = "Push"
@@ -108,6 +109,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
     case journeyToken = "Journey Token"
     case davinciToken = "DaVinci Token"
     case oidcToken = "OIDC Token"
+    case oidcRarToken = "OIDC RAR Token"
     case deviceToken = "Device Token"
     case davinciDeviceApprove = "Approve with DaVinci"
     case journeyDeviceApprove = "Approve with Journey"
@@ -117,6 +119,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
     case pingOneMFAOtp = "PingOne MFA OTP"
     case pingOneMFAPayload = "PingOne MFA Payload"
     case pingOneMFADavinciPairing = "PingOne MFA DaVinci Pairing"
+    case pingOneMFADavinciAuthorization = "PingOne MFA DaVinci Authorization"
 
     var id: String { rawValue }
     
@@ -126,6 +129,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .journey: return "map.fill"
         case .backchannel: return "arrow.left.arrow.right.circle.fill"
         case .oidc: return "lock.shield.fill"
+        case .oidcRar: return "checkmark.shield.fill"
         case .device: return "tv"
         case .oathAccounts: return "key.viewfinder"
         case .pushAccounts: return "bell.badge.fill"
@@ -144,6 +148,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .journeyToken: return "map.fill"
         case .davinciToken: return "key.fill"
         case .oidcToken: return "lock.shield.fill"
+        case .oidcRarToken: return "checkmark.shield.fill"
         case .deviceToken: return "tv"
         case .davinciDeviceApprove: return "key.fill"
         case .journeyDeviceApprove: return "map.fill"
@@ -153,6 +158,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .pingOneMFAOtp: return "number.square.fill"
         case .pingOneMFAPayload: return "doc.badge.gearshape.fill"
         case .pingOneMFADavinciPairing: return "link.badge.plus"
+        case .pingOneMFADavinciAuthorization: return "checkmark.shield.fill"
         }
     }
 
@@ -162,6 +168,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .journey: return "Journey Flow"
         case .backchannel: return "Backchannel Auth"
         case .oidc: return "OIDC (Web) Login"
+        case .oidcRar: return "OIDC (Web) RAR Login"
         case .device: return "Device Flow"
         case .oathAccounts: return "OATH"
         case .pushAccounts: return "Push"
@@ -180,6 +187,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .journeyToken: return "Journey Access Token"
         case .davinciToken: return "DaVinci Access Token"
         case .oidcToken: return "OIDC (Web) Access Token"
+        case .oidcRarToken: return "Access Tokens"
         case .deviceToken: return "Device Flow Access Token"
         case .davinciDeviceApprove: return "Approve with DaVinci"
         case .journeyDeviceApprove: return "Approve with Journey"
@@ -189,6 +197,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .pingOneMFAOtp: return "One-Time Passcode"
         case .pingOneMFAPayload: return "Mobile Payload"
         case .pingOneMFADavinciPairing: return "DaVinci Pairing"
+        case .pingOneMFADavinciAuthorization: return "DaVinci Authorization"
         }
     }
 
@@ -198,6 +207,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .journey: return "Test Journey authentication"
         case .backchannel: return "AM/AIC transactional backchannel auth"
         case .oidc: return "OpenID Connect flow"
+        case .oidcRar: return "RFC 9396 rich authorization requests, with/without PAR"
         case .device: return "RFC 8628 device authorization"
         case .oathAccounts: return "Manage TOTP and HOTP accounts"
         case .pushAccounts: return "Manage push authentication accounts"
@@ -216,6 +226,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .journeyToken: return "View Journey token"
         case .davinciToken: return "View DaVinci token"
         case .oidcToken: return "View OIDC token"
+        case .oidcRarToken: return "View the RAR token alongside your other tokens"
         case .deviceToken: return "View Device Flow token"
         case .davinciDeviceApprove: return "Approve device flow via DaVinci"
         case .journeyDeviceApprove: return "Approve device flow via Journey"
@@ -225,6 +236,7 @@ enum MenuItem: String, CaseIterable, Identifiable {
         case .pingOneMFAOtp: return "OTP for your paired accounts"
         case .pingOneMFAPayload: return "Generate mobile payload for authentication and registration"
         case .pingOneMFADavinciPairing: return "Pair device via DaVinci flow"
+        case .pingOneMFADavinciAuthorization: return "Authorize device via DaVinci flow"
         }
     }
 
@@ -232,8 +244,8 @@ enum MenuItem: String, CaseIterable, Identifiable {
     var requiredConfigType: ConfigType? {
         switch self {
         case .journey, .journeyToken, .backchannel: return .journey
-        case .davinci, .davinciToken, .pingOneMFADavinciPairing: return .davinci
-        case .oidc, .oidcToken: return .oidcWeb
+        case .davinci, .davinciToken, .pingOneMFADavinciPairing, .pingOneMFADavinciAuthorization: return .davinci
+        case .oidc, .oidcToken, .oidcRar, .oidcRarToken: return .oidcWeb
         case .device, .deviceToken: return .device
         default: return nil
         }
@@ -300,6 +312,8 @@ struct ContentView: View {
                     BackchannelAuthView(path: $path)
                 case .oidc:
                     OidcLoginView(path: $path)
+                case .oidcRar:
+                    OidcRarLoginView(path: $path)
                 case .device:
                     DeviceFlowView(path: $path)
                 case .oathAccounts:
@@ -318,6 +332,10 @@ struct ContentView: View {
                     AccessTokenView(menuItem: item, fixedTab: .davinci)
                 case .oidcToken:
                     AccessTokenView(menuItem: item, fixedTab: .oidc)
+                case .oidcRarToken:
+                    // All tabs stay visible (not `fixedTab`) so the RAR token (B) can be compared
+                    // with the Journey / DaVinci / OIDC token (A); it just opens on the RAR tab.
+                    AccessTokenView(menuItem: item, initialTab: .oidcRar)
                 case .deviceToken:
                     AccessTokenView(menuItem: item, fixedTab: .device)
                 case .user:
@@ -352,6 +370,8 @@ struct ContentView: View {
                     PingOneMFAPayloadView(path: $path)
                 case .pingOneMFADavinciPairing:
                     PingOneMFADavinciPairingView(path: $path)
+                case .pingOneMFADavinciAuthorization:
+                    PingOneMFADavinciAuthorizationView()
                 }
             }
             .task {

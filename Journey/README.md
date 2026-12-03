@@ -19,11 +19,11 @@ Journey is an iOS module designed to streamline Authentication and Authorization
 
 ### Installation
 
-To integrate the module into your iOS project, add the following dependency to your `Package.swift` or `Podfile` file.
+To integrate the module into your iOS project, add the following dependency to your `Package.swift` file.
 
 **Note:** `PingJourney` depends on `PingOrchestrate` (and its transitive dependencies `PingNetwork`, `PingStorage`, `PingLogger`, `PingCommons`, and `PingOidc`) which will be automatically installed.
 
-**Note:** `PingDeviceProfile` is no longer pulled in transitively via `PingJourney`. If your journeys use the `DeviceProfileCallback` node (see [Journey's Callback Customization & Extension](#journeys-callback-customization--extension)), explicitly add the `PingDeviceProfile` product to your target's dependencies (Swift Package Manager) or the `PingDeviceProfile` pod to your `Podfile` (CocoaPods).
+**Note:** `PingDeviceProfile` is no longer pulled in transitively via `PingJourney`. If your journeys use the `DeviceProfileCallback` node (see [Journey's Callback Customization & Extension](#journeys-callback-customization--extension)), explicitly add the `PingDeviceProfile` product to your target's dependencies.
 
 #### Swift Package Manager
 
@@ -35,11 +35,7 @@ dependencies: [
 
 Then add the `PingJourney` product to your target's dependencies.
 
-#### CocoaPods
-
-```ruby
-pod 'PingJourney', '~> <version>'
-```
+In an app project without a `Package.swift`, use File → Add Package Dependencies… with the repository URL and select the module's product.
 
 ### Import the Module
 
@@ -162,7 +158,7 @@ The PAR endpoint is discovered automatically from the OpenID configuration. If t
 
 ### Device Authorization Grant — approving device (RFC 8628)
 
-When this device is acting as the *approving* device for an [RFC 8628](https://datatracker.ietf.org/doc/html/rfc8628) device-flow request initiated elsewhere (e.g., a smart TV), pass the `verificationUriComplete` URL into `start(_:configure:)`. After the user authenticates through the Journey flow, the `OidcModule` extracts the `user_code` from the URL and POSTs it (with `decision=allow` and the SSO token as cookie) to that URL, approving the requesting device.
+When this device is acting as the *approving* device for an [RFC 8628](https://datatracker.ietf.org/doc/html/rfc8628) device-flow request initiated elsewhere (e.g., a smart TV), pass the `verificationUriComplete` URL into `start(_:configure:)`. After the user authenticates through the Journey flow, the `OidcModule` extracts the `user_code` from the URL and POSTs it (with `decision=allow` and the SSO token as cookie) to that URL, approving the requesting device. The SDK validates the URL at `start`, before any authentication request is made: the scheme must be `https`, the host must match `JourneyConfig.serverUrl`'s host (case-insensitively), and the port must match the server's effective port (an explicit default port, such as `:443`, is accepted) — otherwise `start` returns a `FailureNode(400, ...)` immediately, without asking the user to sign in or sending any request. The validation is re-checked before the approval POST, so a URL set directly on the shared context is rejected there too. The URL is consumed on use: if the approval is rejected or fails, pass `verificationUriComplete` again on the next `start(_:configure:)` (the URL is consumed when the success handler reads it, whether or not the approval POST is attempted). A pending URL from a `start(_:configure:)` that did not reach success is discarded when `start(backchannelUri:)` begins a new flow; `resume(_:configure:)` keeps it, so a suspended approval flow can still complete the approval.
 
 ```swift
 let node = await journey.start("Login") { options in
@@ -419,7 +415,12 @@ class JourneyViewModel: ObservableObject {
             let currentConfig = ConfigurationManager.shared.currentConfigurationViewModel
             config.serverUrl = currentConfig?.serverUrl
             config.realm = currentConfig?.realm ?? "root"
-            config.cookie = currentConfig?.cookieName ?? ""
+            // Only override the default (`iPlanetDirectoryPro`) when a cookie name is configured;
+            // an explicit empty string is sent as the header name as-is and is a configuration error.
+            if let cookieName = currentConfig?.cookieName,
+               !cookieName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                config.cookie = cookieName
+            }
             config.module(PingJourney.OidcModule.config) { oidcValue in
                 oidcValue.clientId = currentConfig?.clientId ?? ""
                 oidcValue.scopes = Set<String>(currentConfig?.scopes ?? [])

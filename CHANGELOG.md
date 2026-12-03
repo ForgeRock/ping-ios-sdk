@@ -1,3 +1,46 @@
+## [2.3.0]
+
+#### Added
+
+- Added WebAuthn Conditional UI (passkey autofill) support to `PingFido` [SDKS-4575]
+- Added Rich Authorization Requests (RAR) support (RFC 9396) to `PingOidc` [SDKS-5423, SDKS-5425]
+- Added `OAuthAuthorizationError` and `OidcClient.extractOAuthError(from:)` to expose server OAuth authorization errors [SDKS-5425]
+- Added configurable device binding logging via `DeviceBindingConfig.logger` [SDKS-4764]
+
+#### Updated
+
+- Updated the PingExample sample app with a PingOne MFA DaVinci authorization flow [P14C-93586]
+
+#### Fixed
+
+- Fixed OAuth 2.0 `state` validation in OIDC authorization callbacks, including query string and fragment responses. **Upgrade note:** invalid or missing `state` now fails authorization with `OidcError.authorizeError` [SDKS-5425]
+- Fixed duplicate OIDC `state` and `authorization_details` parameters and `state` overrides not reaching PAR requests [SDKS-5425]
+- Fixed `PushNotification.isExpired` to use the server send time (`sentAt`), falling back to the local creation time [SDKS-5490]
+- Fixed token retrieval from restored Journey sessions and improved DaVinci user fallback error reporting [SDKS-5423]
+- Fixed query and form parameter encoding to preserve literal `+` characters and render nil-valued parameters as `name=` [SDKS-5423]
+- Fixed DaVinci passkey user ID and user handle encoding to ensure interoperability with browser-created passkeys [SDKS-5531]
+- Fixed DaVinci `timedOut` polling responses returning an unrecoverable `FailureNode` instead of a recoverable `ErrorNode`. **Upgrade note:** apps handling this timeout through `FailureNode` must now handle it through `ErrorNode`; `ErrorNode.continueNode` returns the polling form, so an app that renders it unconditionally will re-poll and resubmit after the timeout [SDKS-5095]
+- Fixed `Fido.authenticate` and `Fido.authenticateWithAutoFill` not restricting the passkey request to the server's `allowCredentials` list; the list now applies to the passkey and security-key requests in every ceremony mode. **Upgrade note:** an `allowCredentials` id that is not valid base64 or base64url now fails the call with `FidoError.missingParameters` before any system UI is shown [SDKS-5623]
+- Fixed `Fido` invoking its completion before cleaning up ceremony state on its failure, success and timeout paths, so a completion that synchronously starts a new ceremony is no longer invoked a second time with `.canceled` or has its new ceremony cleared [SDKS-5623]
+- Fixed a crash in the Journey FIDO callbacks and DaVinci FIDO collectors when a payload byte array (`challenge`, `user.id`, `allowCredentials` and `excludeCredentials` ids) contains values of 128...255. Signed (-128...127) and unsigned (0...255) byte values are accepted. **Upgrade note:** values outside -128...255 now fail the ceremony before any system UI is shown instead of crashing [SDKS-5623]
+- Fixed `Journey` device approval POSTing the SSO token to a `verificationUriComplete` that does not match the configured server. The SDK now validates the URL when `start` is called, before any authentication request is made, and again immediately before the approval POST: the scheme must be `https`, and the host and effective port must match `JourneyConfig.serverUrl`'s. **Upgrade note:** a `verificationUriComplete` that fails this check now makes `start` return a `FailureNode(400)` instead of authenticating (and, when the URL carried a `user_code`, POSTing the approval). The URL is also consumed by the success handler whether or not the approval POST is attempted — pass it again on the next `start` [SDKS-5628]
+- Fixed `Journey.start(backchannelUri:)` leaving a `verificationUriComplete` from an unfinished `start(_:configure:)` in place, so that a later backchannel flow on the same `Journey` instance approved the device-flow request when it reached success. `start(backchannelUri:)` now discards any pending approval URL; `resume(_:configure:)` still keeps it [SDKS-5638]
+
+#### Changed
+
+- Added `PushError.notificationExpired` for local rejection of expired push notifications. **Upgrade note:** exhaustive `switch` statements must handle the new case [SDKS-5490]
+- `OidcClientConfig.buildAuthorizeParams(pkce:extraParameters:onParam:)` now throws. **Upgrade note:** callers must use `try` and handle errors [SDKS-5423, SDKS-5425]
+- Updated `authorization_details` handling in PAR requests, with typed details taking precedence over raw values [SDKS-5423]
+- Added warnings for missing, invalid, or short (≤ 30 seconds) PAR `expires_in` values [SDKS-5423]
+- Updated DaVinci FIDO attestation and assertion encoding for WebAuthn compatibility, including `rawId`, `authenticatorAttachment`, and `userHandle` [SDKS-5531]
+- Added a `userIDEncoding` parameter to `Fido.register()`, defaulting to the previous behavior [SDKS-5531]
+- **Upgrade note:** DaVinci passkeys registered with earlier SDK versions may fail authentication due to user ID encoding changes. Affected passkeys must be deleted and re-registered [SDKS-5531]
+- `PingBinding` now declares `PingOrchestrate` and `PingLogger` as direct dependencies [SDKS-4764]
+
+#### Removed
+
+- Removed CocoaPods distribution. **Upgrade note:** consumers must migrate to Swift Package Manager (SPM) to upgrade to 2.3.0 [SDKS-5615]
+
 ## [2.2.0]
 
 #### Added

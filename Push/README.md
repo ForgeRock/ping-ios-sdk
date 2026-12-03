@@ -23,7 +23,7 @@ The Push module facilitates multi-factor authentication using push notifications
 
 ### Installation
 
-To integrate the module into your iOS project, add the following dependency to your `Package.swift` or `Podfile` file.
+To integrate the module into your iOS project, add the following dependency to your `Package.swift` file.
 
 #### Swift Package Manager
 
@@ -35,11 +35,7 @@ dependencies: [
 
 Add the `PingPush` product to your target dependencies.
 
-#### CocoaPods
-
-```ruby
-pod 'PingPush', '~> <version>'
-```
+In an app project without a `Package.swift`, use File → Add Package Dependencies… with the repository URL and select the module's product.
 
 ### Import the Module
 
@@ -143,6 +139,7 @@ await pushClient.close() // clears caches and runs global cleanup
 - `.invalidUri`, `.invalidParameterValue`
 - `.deviceTokenNotSet`, `.credentialLocked`
 - `.messageParsingFailed`, `.networkFailure`, `.storageFailure`
+- `.notificationExpired` — thrown by approve/deny when the notification's TTL has elapsed. Expiry is measured from the server send time (`sentAt`) when available, otherwise from the local creation time, and is evaluated against the device clock. If the device clock is skewed relative to the server, `.notificationExpired` may be thrown earlier, or later, than the server's own expiry decision.
 
 Most methods throw; callers should `try`/`catch` and map to user-facing messaging or retry logic. Integration tests exercise both success and failure flows to match Android parity.
 

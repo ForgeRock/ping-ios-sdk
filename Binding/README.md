@@ -19,7 +19,7 @@ The PingBinding Module provides device binding and signing capabilities for nati
 
 ### Installation
 
-To integrate the module into your iOS project, add the following dependency to your `Package.swift` or `Podfile` file.
+To integrate the module into your iOS project, add the following dependency to your `Package.swift` file.
 
 #### Swift Package Manager
 
@@ -31,11 +31,7 @@ dependencies: [
 
 Then add the `PingBinding` product to your target's dependencies.
 
-#### CocoaPods
-
-```ruby
-pod 'PingBinding', '~> <version>'
-```
+In an app project without a `Package.swift`, use File → Add Package Dependencies… with the repository URL and select the module's product.
 
 ### Import the Module
 
@@ -49,11 +45,11 @@ PingBinding has the following dependencies which will be automatically installed
 
 | Dependency | Version | Description |
 |------------|---------|-------------|
-| `PingOrchestrate` | ~> 2.2.0 | Core orchestration framework |
-| `PingJourneyPlugin` | ~> 2.2.0 | Journey-based authentication flow management |
-| `PingCommons` | ~> 2.2.0 | Common utilities including JWT signing |
-| `PingStorage` | ~> 2.2.0 | Secure storage capabilities |
-| `PingLogger` | ~> 2.2.0 | Logging framework |
+| `PingOrchestrate` | ~> 2.3.0 | Core orchestration framework |
+| `PingJourneyPlugin` | ~> 2.3.0 | Journey-based authentication flow management |
+| `PingCommons` | ~> 2.3.0 | Common utilities including JWT signing |
+| `PingStorage` | ~> 2.3.0 | Secure storage capabilities |
+| `PingLogger` | ~> 2.3.0 | Logging framework |
 
 These dependencies provide the foundation for device binding operations, including secure key storage, JWT signing, and authentication flow management.
 
@@ -361,6 +357,20 @@ func handleDeviceSigning(callback: DeviceSigningVerifierCallback, onNext: @escap
 ### Advanced Usage & Customization
 
 The SDK allows for customization of the device authentication process, particularly for handling Application PIN authentication with a custom user interface.
+
+#### Device Binding Configuration
+
+Both `bind` and `sign` accept a configuration closure on `DeviceBindingConfig`. Its options include `deviceName`, `deviceIdentifier`, `userKeyStorage`, `claims`, `userKeySelector`, `issueTime`, `notBeforeTime`, `expirationTime`, `logger`, `deviceAuthenticator`, and `authenticatorConfig`; `userKeySelector` is available only on platforms that can import UIKit (iOS).
+
+The `logger` property is seeded from the Journey workflow's logger before the configuration closure runs, so binding and signing operations log through the logger the app configured on the Journey client. It is also propagated to the authenticator configuration, and can be overridden in the closure:
+
+```swift
+let result = await callback.bind { config in
+    config.logger = myCustomLogger // optional: override the workflow logger
+}
+```
+
+Signing is always performed with ES256 (P-256), which is the algorithm iOS Secure Enclave supports; there is no `signingAlgorithm` option.
 
 #### Using a Custom PIN Collector
 
