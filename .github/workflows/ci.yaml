@@ -112,6 +112,22 @@ jobs:
       DAVINCI_E2E_CONFIG: ${{ secrets.DAVINCI_E2E_CONFIG }}
       CLOUDSMITH_KEYLESS_TOKEN: ${{ secrets.CLOUDSMITH_KEYLESS_TOKEN }}
 
+  # Coverage of the production Swift lines changed by the PR. Uses the Cobertura
+  # artifact from build-and-test; no secrets or macOS runner are needed here.
+  diff-coverage:
+    name: Diff coverage
+    if: github.event_name != 'push'
+    needs:
+      - resolve-context
+      - build-and-test
+    uses: ./.github/workflows/diff-coverage.yaml
+    with:
+      head_sha: ${{ needs.resolve-context.outputs.head_sha }}
+      head_repo: ${{ needs.resolve-context.outputs.head_repo }}
+      base_sha: ${{ needs.resolve-context.outputs.base_sha }}
+      base_repo: ${{ needs.resolve-context.outputs.base_repo }}
+      enforce: ${{ vars.DIFF_COVERAGE_ENFORCE == 'true' }}
+
   # Run Mend CLI Scan — skip for fork PRs (Mend credentials unavailable)
   mend-cli-scan:
     name: Mend CLI Scan
@@ -193,6 +209,7 @@ jobs:
       - resolve-context
       - copyright-check
       - build-and-test
+      - diff-coverage
       - mend-cli-scan
       - browserstack-results
     runs-on: ubuntu-latest
@@ -204,6 +221,7 @@ jobs:
             const results = [
               '${{ needs.copyright-check.result }}',
               '${{ needs.build-and-test.result }}',
+              '${{ needs.diff-coverage.result }}',
               '${{ needs.mend-cli-scan.result }}',
               '${{ needs.browserstack-results.result }}',
             ];

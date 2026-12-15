@@ -1,0 +1,133 @@
+#
+# Copyright (c) 2026 Ping Identity Corporation. All rights reserved.
+#
+# This software may be modified and distributed under the terms
+# of the MIT license. See the LICENSE file for details.
+#
+
+name: Diff Coverage
+
+# Changed production Swift lines only (SDKS-5548 / PLAT-68). Build and test exports
+# Cobertura from PingTestHost; this cheap Ubuntu job performs the actual diff analysis.
+# BrowserStack tests and changes in SampleApps, PingTestHost and *Tests are excluded.
+#
+# Scripts come from a separate trusted checkout, so /run-ci on a fork cannot replace them.
+# A result below fail_under is informational until DIFF_COVERAGE_ENFORCE=true. Setup and
+# conversion failures always fail, preventing an empty or misaligned report looking like
+# a pass. A required branch-ruleset status check is also needed to block merging.
+
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        description: Head commit SHA to measure
+        type: string
+        required: true
+      head_repo:
+        description: Head repository to measure
+        type: string
+        required: true
+      base_sha:
+        description: Commit to diff against (PR base SHA)
+        type: string
+      base_repo:
+        description: Repository to fetch base_sha from when missing in the head repository
+        type: string
+      enforce:
+        description: Fail below the threshold in pyproject.toml
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  diff-coverage:
+    name: Changed production Swift lines
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      REPORT_DIR: ${{ runner.temp }}/diff-coverage
+
+    steps:
+      - name: Checkout trusted scripts
+        uses: actions/checkout@v6
+        with:
+          path: trusted
+          sparse-checkout: |
+            /diff-coverage.sh
+            /.github/diff-cover/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Checkout head (full history)
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.head_sha }}
+          repository: ${{ inputs.head_repo }}
+          path: head
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Download unit-test coverage report
+        uses: actions/download-artifact@v7
+        with:
+          name: unit-coverage-reports
+          path: head
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install diff-cover
+        run: python -m pip install --disable-pip-version-check -r trusted/.github/diff-cover/requirements.txt
+
+      # Exit codes: 0 = pass/nothing to measure, 1 = below threshold, 2 = setup failure.
+      # Informational mode forgives only 1. Preserve the real code for the summary icon.
+      - name: Check coverage of changed production Swift lines
+        id: diff_cover
+        working-directory: head
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          BASE_REPO: ${{ inputs.base_repo }}
+          ENFORCE: ${{ inputs.enforce }}
+        run: |
+          mkdir -p "$REPORT_DIR"
+          rc=0
+          bash "$GITHUB_WORKSPACE/trusted/diff-coverage.sh" --ci \
+            --coverage-file cobertura.xml --report-dir "$REPORT_DIR" \
+            > "$REPORT_DIR/run.log" 2>&1 || rc=$?
+          cat "$REPORT_DIR/run.log"
+          echo "coverage_rc=$rc" >> "$GITHUB_OUTPUT"
+          if [ "$rc" -eq 1 ] && [ "$ENFORCE" != "true" ]; then
+            echo "::warning title=Diff coverage::Changed-line coverage is below the threshold. Informational only - set DIFF_COVERAGE_ENFORCE=true to enforce it."
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: Publish summary
+        if: always()
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+          ENFORCE: ${{ inputs.enforce }}
+          RC: ${{ steps.diff_cover.outputs.coverage_rc || 2 }}
+        run: |
+          mkdir -p "$REPORT_DIR"
+          if [ "$ENFORCE" = "true" ]; then
+            echo "_Enforcing: the check fails below the threshold in \`pyproject.toml\`._" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "_Informational: a result below the threshold does not fail this check._" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          REPORT_DIR="$REPORT_DIR" RC="$RC" BASE_SHA="$BASE_SHA" \
+            python3 "$GITHUB_WORKSPACE/trusted/.github/diff-cover/render_summary.py" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload diff coverage report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: diff-coverage-report
+          path: ${{ runner.temp }}/diff-coverage
+          retention-days: 7
+          if-no-files-found: ignore

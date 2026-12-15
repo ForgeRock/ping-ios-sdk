@@ -129,6 +129,25 @@ xcodebuild test -workspace SampleApps/Ping.xcworkspace -scheme PingTestHost \
 
 Ensure that all existing tests pass and that you add new tests for any new functionality you introduce.
 
+### Check the coverage of the lines you changed
+
+Whole-project coverage moves slowly and can hide untested changes. `./diff-coverage.sh` checks coverage of **only the production Swift lines you changed** using [diff-cover](https://github.com/Bachmann1234/diff_cover), with an 80% threshold. Sample apps, the test host, and test sources are excluded.
+
+Install Python 3.10+, `diff-cover` 10.6.0, and [xcresultparser 1.9.3](https://github.com/a7ex/xcresultparser/releases/tag/1.9.3) (the same converter installed in `.github/workflows/build-and-test.yaml`):
+
+```sh
+pipx install diff-cover==10.6.0
+
+./diff-coverage.sh                     # run PingTestHost with coverage, then check
+./diff-coverage.sh --no-tests          # reuse TestResults.xcresult
+./diff-coverage.sh --base origin/develop
+./diff-coverage.sh --committed-only    # ignore uncommitted changes
+```
+
+The script prints uncovered file and line numbers and writes HTML, Markdown, JSON, and Cobertura reports to `build/diff-coverage/`. It combines committed and uncommitted edits into one diff, so local line numbers match the tested working tree. `--no-tests` assumes the existing result bundle matches the current source.
+
+Coverage includes the existing `PingTestHost` unit and simulator integration tests; BrowserStack tests do not contribute. In CI, the separate **Diff coverage** job uses the same reports and threshold. Below-threshold results are informational until the repository variable `DIFF_COVERAGE_ENFORCE=true`; setup and report-generation errors always fail. Making the check merge-blocking also requires adding it to the branch ruleset's required status checks.
+
 ## 4. Build API Reference Documentation
 
 The project uses [Jazzy](https://github.com/realm/jazzy) to generate HTML API reference documentation. A convenience script is included at the root of the repository.

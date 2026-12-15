@@ -163,6 +163,7 @@ jobs:
             -scheme "${{ env.SCHEME }}" \
             -workspace "${{ env.WORKSPACE }}" \
             -destination '${{ env.DESTINATION }}' \
+            -enableCodeCoverage YES \
             -derivedDataPath ${{ env.DERIVED_DATA_PATH }} \
             -clonedSourcePackagesDirPath SourcePackages \
             COMPILER_INDEX_STORE_ENABLE=NO | xcbeautify
@@ -184,6 +185,7 @@ jobs:
             -scheme "${{ env.SCHEME }}" \
             -workspace "${{ env.WORKSPACE }}" \
             -destination '${{ env.DESTINATION }}' \
+            -enableCodeCoverage YES \
             -derivedDataPath ${{ env.DERIVED_DATA_PATH }} \
             -resultBundlePath TestResults.xcresult \
             -parallel-testing-enabled NO \
@@ -218,6 +220,26 @@ jobs:
         with:
           name: TestResults.xcresult
           path: TestResults.xcresult
+
+      # Export repository-relative paths so the separate Ubuntu diff-coverage job can
+      # match them to its own checkout. Only this small XML artifact crosses jobs;
+      # the full xcresult remains available above for debugging.
+      - name: Export PingTestHost coverage (Cobertura)
+        if: success()
+        run: |
+          mkdir -p "$RUNNER_TEMP/unit-coverage"
+          xcresultparser -o cobertura --project-root "$(pwd)/" TestResults.xcresult \
+            > "$RUNNER_TEMP/unit-coverage/cobertura.xml"
+          test -s "$RUNNER_TEMP/unit-coverage/cobertura.xml"
+
+      - name: Upload simulator coverage reports
+        if: success()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-coverage-reports
+          path: ${{ runner.temp }}/unit-coverage
+          retention-days: 1
+          if-no-files-found: error
 
       # Convert test results to JUnit format
       - name: Convert Test Results to JUnit
