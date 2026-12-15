@@ -54,6 +54,7 @@ final class LoggerTests: XCTestCase {
 
     func testDiffCoverageCoveredProbe() {
         XCTAssertTrue(diffCoverageCoveredProbe())
+        XCTAssertFalse(diffCoverageUncoveredProbe())
     }
 
 }
