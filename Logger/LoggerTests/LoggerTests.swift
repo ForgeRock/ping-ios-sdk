@@ -2,7 +2,7 @@
 //  LoggerTests.swift
 //  LoggerTests
 //
-//  Copyright (c) 2024 - 2025 Ping Identity Corporation. All rights reserved.
+//  Copyright (c) 2024 - 2026 Ping Identity Corporation. All rights reserved.
 //
 //  This software may be modified and distributed under the terms
 //  of the MIT license. See the LICENSE file for details.
@@ -46,12 +46,16 @@ final class LoggerTests: XCTestCase {
     func testCustomLogger() {
         var customLogger = LogManager.customLogger
         XCTAssert(customLogger is CustomLogger)
-        
+
         customLogger = CustomLogger()
         LogManager.logger = customLogger
         XCTAssert(LogManager.logger is CustomLogger)
     }
-    
+
+    func testDiffCoverageCoveredProbe() {
+        XCTAssertTrue(diffCoverageCoveredProbe())
+    }
+
 }
 
 struct CustomLogger: Logger {
