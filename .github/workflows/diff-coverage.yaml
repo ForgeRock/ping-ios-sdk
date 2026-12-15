@@ -46,8 +46,6 @@ jobs:
     name: Changed production Swift lines
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    env:
-      REPORT_DIR: ${{ runner.temp }}/diff-coverage
 
     steps:
       - name: Checkout trusted scripts
@@ -89,6 +87,7 @@ jobs:
         id: diff_cover
         working-directory: head
         env:
+          REPORT_DIR: ${{ runner.temp }}/diff-coverage
           BASE_SHA: ${{ inputs.base_sha }}
           BASE_REPO: ${{ inputs.base_repo }}
           ENFORCE: ${{ inputs.enforce }}
@@ -109,6 +108,7 @@ jobs:
       - name: Publish summary
         if: always()
         env:
+          REPORT_DIR: ${{ runner.temp }}/diff-coverage
           BASE_SHA: ${{ inputs.base_sha }}
           ENFORCE: ${{ inputs.enforce }}
           RC: ${{ steps.diff_cover.outputs.coverage_rc || 2 }}
