@@ -79,7 +79,14 @@ jobs:
           sudo mv product/xcresultparser /usr/local/bin/
 
       - name: Test coverage summary renderer
-        run: python3 -I -m unittest discover -s .github/scripts/tests -p 'test_*.py'
+        run: |
+          # /run-ci uses this workflow with older PR heads that may not contain
+          # the renderer suite yet. Do not block their SDK and BrowserStack tests.
+          if [ ! -d .github/scripts/tests ]; then
+            echo "::notice::Coverage summary renderer tests are not present in this revision; skipping."
+            exit 0
+          fi
+          python3 -I -m unittest discover -s .github/scripts/tests -p 'test_*.py'
 
       # RecognizeTests depends on KeylessSDK from the private Cloudsmith registry.
       # When the token secret is present (internal PRs, branch pushes, /run-ci fork runs),
