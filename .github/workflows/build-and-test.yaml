@@ -78,6 +78,9 @@ jobs:
           chmod +x product/xcresultparser
           sudo mv product/xcresultparser /usr/local/bin/
 
+      - name: Test coverage summary renderer
+        run: python3 -I -m unittest discover -s .github/scripts/tests -p 'test_*.py'
+
       # RecognizeTests depends on KeylessSDK from the private Cloudsmith registry.
       # When the token secret is present (internal PRs, branch pushes, /run-ci fork runs),
       # configure the registry and enable the Recognize targets. Fork PRs have no access
@@ -270,7 +273,24 @@ jobs:
           list-tests: 'all'
           fail-on-error: 'false'
           reporter: java-junit
-      
+
+      - name: Append coverage summary
+        if: always()
+        # Reporting must not change the unit-test result or block BrowserStack jobs.
+        continue-on-error: true
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/unit-coverage/cobertura.xml
+          METADATA_FILE: ${{ runner.temp }}/unit-coverage/coverage-metadata.json
+        run: |
+          if [ ! -s "$COVERAGE_FILE" ]; then
+            printf '%s\n' '## Code coverage' '' \
+              '_Coverage summary unavailable: no Cobertura report was generated._' \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 -I .github/scripts/render_coverage_summary.py \
+            "$COVERAGE_FILE" --metadata "$METADATA_FILE" >> "$GITHUB_STEP_SUMMARY"
+
       # Send slack notification with result status
       - uses: 8398a7/action-slack@v3
         with:
