@@ -231,6 +231,13 @@ jobs:
           xcresultparser -o cobertura --project-root "$(pwd)/" TestResults.xcresult \
             > "$RUNNER_TEMP/unit-coverage/cobertura.xml"
           test -s "$RUNNER_TEMP/unit-coverage/cobertura.xml"
+          # Tell the separate diff job whether optional-module entries should exist.
+          recognize_measured=false
+          if [ -f Recognize/.registry-enabled ]; then
+            recognize_measured=true
+          fi
+          printf '{\n  "recognize_measured": %s\n}\n' "$recognize_measured" \
+            > "$RUNNER_TEMP/unit-coverage/coverage-metadata.json"
 
       - name: Upload simulator coverage reports
         if: success()

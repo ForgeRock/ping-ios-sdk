@@ -133,10 +133,10 @@ Ensure that all existing tests pass and that you add new tests for any new funct
 
 Whole-project coverage moves slowly and can hide untested changes. `./diff-coverage.sh` checks coverage of **only the production Swift lines you changed** using [diff-cover](https://github.com/Bachmann1234/diff_cover), with an 80% threshold. Sample apps, the test host, and test sources are excluded.
 
-Install Python 3.10+, `diff-cover` 10.6.0, and [xcresultparser 1.9.3](https://github.com/a7ex/xcresultparser/releases/tag/1.9.3) (the same converter installed in `.github/workflows/build-and-test.yaml`):
+Install Python 3.10+, `diff-cover[toml]` 10.6.0, and [xcresultparser 1.9.3](https://github.com/a7ex/xcresultparser/releases/tag/1.9.3) (the same converter installed in `.github/workflows/build-and-test.yaml`). The `toml` extra is required on Python 3.10, which has no standard-library `tomllib`:
 
 ```sh
-pipx install diff-cover==10.6.0
+pipx install 'diff-cover[toml]==10.6.0'
 
 ./diff-coverage.sh                     # run PingTestHost with coverage, then check
 ./diff-coverage.sh --no-tests          # reuse TestResults.xcresult

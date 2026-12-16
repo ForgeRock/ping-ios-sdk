@@ -91,6 +91,9 @@ jobs:
           BASE_SHA: ${{ inputs.base_sha }}
           BASE_REPO: ${{ inputs.base_repo }}
           ENFORCE: ${{ inputs.enforce }}
+          DIFF_COVERAGE_REQUIREMENTS: ${{ github.workspace }}/trusted/.github/diff-cover/requirements.txt
+          # Keep PR-controlled packages from shadowing stdlib imports in python3 -.
+          PYTHONSAFEPATH: '1'
         run: |
           mkdir -p "$REPORT_DIR"
           rc=0

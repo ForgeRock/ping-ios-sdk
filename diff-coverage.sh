@@ -21,14 +21,15 @@
 #
 # Exit codes: 0 = at/above the threshold or nothing to measure; 1 = below the threshold;
 # 2 = the check could not run (missing tools, bad base, conversion/path mismatch, ...).
-# Requires Python 3.10+, diff-cover 10.6.0 and, unless --coverage-file is used,
-# xcresultparser 1.9.3. CI installs the pinned diff-cover from
-# .github/diff-cover/requirements.txt and xcresultparser in build-and-test.yaml.
+# Requires Python 3.10+, diff-cover[toml] 10.6.0 and, unless --coverage-file is
+# used, xcresultparser 1.9.3. CI installs pinned diff-cover from a trusted copy
+# of .github/diff-cover/requirements.txt. The test producer installs
+# xcresultparser in build-and-test.yaml.
 
 set -euo pipefail
 
 CONFIG="pyproject.toml"
-REQUIREMENTS=".github/diff-cover/requirements.txt"
+REQUIREMENTS="${DIFF_COVERAGE_REQUIREMENTS:-.github/diff-cover/requirements.txt}"
 RESULT_BUNDLE="TestResults.xcresult"
 WORKSPACE="${WORKSPACE:-SampleApps/Ping.xcworkspace}"
 SCHEME="${SCHEME:-PingTestHost}"
@@ -55,6 +56,13 @@ die() {
 write_report_note() {
   mkdir -p "$REPORT_DIR"
   printf '%s\n' "$1" > "$REPORT_DIR/diff-coverage.md"
+}
+
+analysis_failed() {
+  # Do not let the summary renderer mistake a partial report for a real result.
+  rm -f -- "$REPORT_DIR/diff-coverage.md" \
+    "$REPORT_DIR/diff-coverage.html" "$REPORT_DIR/diff-coverage.json"
+  die "$@"
 }
 
 while [ $# -gt 0 ]; do
@@ -110,6 +118,9 @@ MERGE_BASE="$(git merge-base "$BASE" HEAD 2>/dev/null)" \
   || die "no merge base between '$BASE' and HEAD; use a full-history checkout"
 
 mkdir -p "$REPORT_DIR"
+# Never let an early exit or a failed diff-cover invocation reuse an old report.
+rm -f -- "$REPORT_DIR/diff-coverage.md" \
+  "$REPORT_DIR/diff-coverage.html" "$REPORT_DIR/diff-coverage.json"
 DIFF_FILE="$REPORT_DIR/changes.diff"
 : > "$DIFF_FILE"
 
@@ -149,9 +160,10 @@ fi
 # --- Validate the pinned analysis tool. -------------------------------------------------------
 command -v python3 >/dev/null 2>&1 || die "python3 is required (Python 3.10+)"
 command -v diff-cover >/dev/null 2>&1 || die "diff-cover is not installed. Install it with:
-  pipx install diff-cover==10.6.0
-  or: python3 -m pip install --user diff-cover==10.6.0   (Python 3.10+)"
-PINNED="$(sed -n 's/^diff-cover==//p' "$REQUIREMENTS" | head -1)"
+  pipx install 'diff-cover[toml]==10.6.0'
+  or: python3 -m pip install --user 'diff-cover[toml]==10.6.0'   (Python 3.10+)"
+[ -f "$REQUIREMENTS" ] || die "requirements file '$REQUIREMENTS' not found"
+PINNED="$(sed -n 's/^diff-cover\(\[[^]]*\]\)\?==//p' "$REQUIREMENTS" | head -1)"
 INSTALLED="$(diff-cover --version 2>/dev/null | awk '{print $2}')"
 if [ -n "$PINNED" ] && [ "$INSTALLED" != "$PINNED" ]; then
   die "diff-cover $INSTALLED is installed, but $PINNED is required; see $REQUIREMENTS"
@@ -196,9 +208,32 @@ if [ -z "$COVERAGE_FILE" ]; then
 fi
 [ -s "$COVERAGE_FILE" ] || die "Cobertura report '$COVERAGE_FILE' is missing or empty"
 
-# Fail closed when exported paths cannot be resolved in this checkout. This catches
-# absolute-path/export mismatches without failing protocol- or comment-only files that
-# legitimately have no executable coverage entries of their own.
+# CI exports which optional modules were present in the tested workspace. Missing
+# line entries otherwise look like zero measured lines and can falsely pass.
+METADATA_FILE="${COVERAGE_METADATA_FILE:-$(dirname "$COVERAGE_FILE")/coverage-metadata.json}"
+if [ -f "$METADATA_FILE" ] && grep -q '^+++ b/Recognize/Recognize/.*\.swift$' "$DIFF_FILE"; then
+  RECOGNIZE_MEASURED="$(python3 - "$METADATA_FILE" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as metadata_file:
+    metadata = json.load(metadata_file)
+measured = metadata.get("recognize_measured")
+if not isinstance(measured, bool):
+    raise ValueError("recognize_measured must be a boolean")
+print("true" if measured else "false")
+PY
+)" || die "invalid coverage metadata '$METADATA_FILE'"
+  if [ "$RECOGNIZE_MEASURED" != "true" ]; then
+    echo "diff-coverage: Recognize changed but was not built; its coverage is unavailable" >&2
+    write_report_note "Coverage unavailable: Recognize changed but was not included in the test build."
+    exit 2
+  fi
+fi
+
+# Fail closed when exported production paths cannot be resolved in this checkout.
+# External paths and files without executable entries are exempt, but one valid file
+# must not hide another production file whose coverage is misaligned.
 python3 - "$COVERAGE_FILE" "$(pwd)" <<'PY' \
   || die "Cobertura paths do not resolve in this checkout; regenerate with --project-root"
 import sys
@@ -210,26 +245,54 @@ repository = Path(repository_arg).resolve()
 root = ET.parse(coverage_file).getroot()
 if root.tag.rsplit("}", 1)[-1] != "coverage":
     raise SystemExit("Not a Cobertura coverage document")
-covered_paths = {
-    element.attrib["filename"].removeprefix("./")
+covered_entries = [
+    element
     for element in root.iter()
     if element.tag.rsplit("}", 1)[-1] == "class" and "filename" in element.attrib
-}
-if not covered_paths:
+]
+if not covered_entries:
     raise SystemExit("The Cobertura report contains no source files")
-for name in covered_paths:
+
+resolved_production_paths = set()
+unresolved_production_paths = set()
+for element in covered_entries:
+    name = element.attrib["filename"].removeprefix("./")
     candidate = Path(name)
     if not candidate.is_absolute():
         candidate = repository / candidate
     try:
-        candidate.resolve().relative_to(repository)
+        relative = candidate.resolve().relative_to(repository)
     except ValueError:
         continue
+
+    # Match the production-only pathspec used to construct changes.diff.
+    parts = relative.parts
+    is_production = (
+        relative.suffix == ".swift"
+        and parts[0] not in {"SampleApps", "PingTestHost"}
+        and not any(part.endswith("Tests") for part in parts[:-1])
+    )
+    if not is_production:
+        continue
     if candidate.is_file():
-        break
-else:
-    print("No coverage path resolves to a file in", repository, file=sys.stderr)
-    print("Example coverage paths:", ", ".join(sorted(covered_paths)[:5]), file=sys.stderr)
+        resolved_production_paths.add(name)
+        continue
+
+    has_executable_entries = any(
+        child.tag.rsplit("}", 1)[-1] == "line"
+        and "number" in child.attrib
+        and "hits" in child.attrib
+        for child in element.iter()
+    )
+    if has_executable_entries:
+        unresolved_production_paths.add(name)
+
+if unresolved_production_paths:
+    print("Unresolved production coverage paths:", file=sys.stderr)
+    print("\n".join(sorted(unresolved_production_paths)), file=sys.stderr)
+    raise SystemExit(1)
+if not resolved_production_paths:
+    print("No production coverage path resolves to a file in", repository, file=sys.stderr)
     raise SystemExit(1)
 PY
 
@@ -241,4 +304,23 @@ ARGS=(
 )
 RC=0
 diff-cover "$COVERAGE_FILE" "${ARGS[@]}" || RC=$?
+[ "$RC" -le 1 ] || analysis_failed "diff-cover analysis failed with exit code $RC"
+
+# diff-cover also uses exit 1 for some analysis failures. Only classify it as a
+# below-threshold result when this run produced every complete output artifact.
+for report in diff-coverage.md diff-coverage.html diff-coverage.json; do
+  [ -s "$REPORT_DIR/$report" ] \
+    || analysis_failed "diff-cover failed or did not produce $report; coverage was not evaluated"
+done
+python3 - "$REPORT_DIR/diff-coverage.json" <<'PY' \
+  || analysis_failed "diff-cover produced an incomplete JSON report; coverage was not evaluated"
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as report_file:
+    report = json.load(report_file)
+required = {"total_num_lines", "total_num_violations", "total_percent_covered", "src_stats"}
+if not required.issubset(report) or not isinstance(report["src_stats"], dict):
+    raise ValueError("Missing required diff-coverage fields")
+PY
 exit "$RC"
