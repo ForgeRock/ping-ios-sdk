@@ -77,6 +77,17 @@ class CoverageSummaryTests(unittest.TestCase):
         self.assertNotIn("SampleApps", summary)
         self.assertIn("BrowserStack tests are not included", summary)
 
+    def test_only_module_table_is_inside_expander(self):
+        summary = self.render(source_class("Oidc/Oidc/Client.swift", INVALID_LINE))
+        details_start = summary.index("<details>")
+        details_end = summary.index("</details>")
+
+        self.assertIn("<summary>Expand for details</summary>", summary)
+        self.assertLess(summary.index("Overall line coverage"), details_start)
+        self.assertGreater(summary.index("| Module |"), details_start)
+        self.assertLess(summary.index("| Module |"), details_end)
+        self.assertGreater(summary.index("<sub>"), details_end)
+
     def test_duplicate_class_entries_do_not_double_count_lines(self):
         summary = self.render(
             source_class(

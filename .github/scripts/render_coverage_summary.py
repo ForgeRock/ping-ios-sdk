@@ -122,6 +122,9 @@ def build_summary(coverage_file, metadata_file=None):
             f"({covered:,} / {executable:,} executable lines)"
         ),
         "",
+        "<details>",
+        "<summary>Expand for details</summary>",
+        "",
         "| Module | Coverage | Covered / executable lines |",
         "|---|---:|---:|",
     ]
@@ -136,6 +139,8 @@ def build_summary(coverage_file, metadata_file=None):
         lines.append(f"| {module} | {module_percentage} | {counts} |")
 
     lines.extend([
+        "",
+        "</details>",
         "",
         (
             "<sub>Line coverage from the PingTestHost unit and simulator-integration "
