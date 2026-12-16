@@ -11,7 +11,8 @@ name: Diff Coverage
 # Cobertura from PingTestHost; this cheap Ubuntu job performs the actual diff analysis.
 # BrowserStack tests and changes in SampleApps, PingTestHost and *Tests are excluded.
 #
-# Scripts come from a separate trusted checkout, so /run-ci on a fork cannot replace them.
+# Scripts and policy config come from a separate trusted checkout, so /run-ci on a
+# fork cannot replace them. The requirements used for installation come from there too.
 # A result below fail_under is informational until DIFF_COVERAGE_ENFORCE=true. Setup and
 # conversion failures always fail, preventing an empty or misaligned report looking like
 # a pass. A required branch-ruleset status check is also needed to block merging.
@@ -43,7 +44,7 @@ permissions:
 
 jobs:
   diff-coverage:
-    name: Changed production Swift lines
+    name: Changed-line coverage
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -54,6 +55,7 @@ jobs:
           path: trusted
           sparse-checkout: |
             /diff-coverage.sh
+            /pyproject.toml
             /.github/diff-cover/
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -91,6 +93,7 @@ jobs:
           BASE_SHA: ${{ inputs.base_sha }}
           BASE_REPO: ${{ inputs.base_repo }}
           ENFORCE: ${{ inputs.enforce }}
+          DIFF_COVERAGE_CONFIG: ${{ github.workspace }}/trusted/pyproject.toml
           DIFF_COVERAGE_REQUIREMENTS: ${{ github.workspace }}/trusted/.github/diff-cover/requirements.txt
           # Keep PR-controlled packages from shadowing stdlib imports in python3 -.
           PYTHONSAFEPATH: '1'

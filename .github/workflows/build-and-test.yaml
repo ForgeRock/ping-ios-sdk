@@ -225,7 +225,11 @@ jobs:
       # match them to its own checkout. Only this small XML artifact crosses jobs;
       # the full xcresult remains available above for debugging.
       - name: Export PingTestHost coverage (Cobertura)
+        id: export_coverage
         if: success()
+        # A reporting failure must not turn passing unit tests into a failed job or
+        # block downstream BrowserStack jobs. Diff coverage still requires the artifact.
+        continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/unit-coverage"
           xcresultparser -o cobertura --project-root "$(pwd)/" TestResults.xcresult \
@@ -240,7 +244,8 @@ jobs:
             > "$RUNNER_TEMP/unit-coverage/coverage-metadata.json"
 
       - name: Upload simulator coverage reports
-        if: success()
+        if: success() && steps.export_coverage.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-artifact@v7
         with:
           name: unit-coverage-reports

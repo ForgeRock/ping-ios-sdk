@@ -28,7 +28,7 @@
 
 set -euo pipefail
 
-CONFIG="pyproject.toml"
+CONFIG="${DIFF_COVERAGE_CONFIG:-pyproject.toml}"
 REQUIREMENTS="${DIFF_COVERAGE_REQUIREMENTS:-.github/diff-cover/requirements.txt}"
 RESULT_BUNDLE="TestResults.xcresult"
 WORKSPACE="${WORKSPACE:-SampleApps/Ping.xcworkspace}"
