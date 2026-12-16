@@ -148,6 +148,8 @@ The script prints uncovered file and line numbers and writes HTML, Markdown, JSO
 
 Coverage includes the existing `PingTestHost` unit and simulator integration tests; BrowserStack tests do not contribute. In CI, the separate **Diff coverage** job uses the same reports and threshold. Below-threshold results are informational until the repository variable `DIFF_COVERAGE_ENFORCE=true`; setup and report-generation errors always fail. Making the check merge-blocking also requires adding it to the branch ruleset's required status checks.
 
+A credentialless fork run cannot measure changes to `Recognize`; those changes require authorized maintainer verification with `/run-ci`. Its PR comment does not replace the native required check, so do not require diff coverage for those PRs until a supported required-status mechanism is configured.
+
 ## 4. Build API Reference Documentation
 
 The project uses [Jazzy](https://github.com/realm/jazzy) to generate HTML API reference documentation. A convenience script is included at the root of the repository.

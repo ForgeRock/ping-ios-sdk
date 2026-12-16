@@ -11,8 +11,8 @@ name: Diff Coverage
 # Cobertura from PingTestHost; this cheap Ubuntu job performs the actual diff analysis.
 # BrowserStack tests and changes in SampleApps, PingTestHost and *Tests are excluded.
 #
-# Scripts and policy config come from a separate trusted checkout, so /run-ci on a
-# fork cannot replace them. The requirements used for installation come from there too.
+# /run-ci scripts and dependency pins come from a separate trusted default-branch
+# checkout. Policy config always comes from the PR base, independently of the head.
 # A result below fail_under is informational until DIFF_COVERAGE_ENFORCE=true. Setup and
 # conversion failures always fail, preventing an empty or misaligned report looking like
 # a pass. A required branch-ruleset status check is also needed to block merging.
@@ -29,11 +29,13 @@ on:
         type: string
         required: true
       base_sha:
-        description: Commit to diff against (PR base SHA)
+        description: Commit to diff against and source the trusted policy from
         type: string
+        required: true
       base_repo:
-        description: Repository to fetch base_sha from when missing in the head repository
+        description: Repository containing base_sha and its trusted policy
         type: string
+        required: true
       enforce:
         description: Fail below the threshold in pyproject.toml
         type: boolean
@@ -55,10 +57,32 @@ jobs:
           path: trusted
           sparse-checkout: |
             /diff-coverage.sh
-            /pyproject.toml
             /.github/diff-cover/
           sparse-checkout-cone-mode: false
           persist-credentials: false
+
+      # Unlike the bootstrap script checkout, the policy must never come from the
+      # PR merge snapshot: a contributor could otherwise lower fail_under.
+      - name: Checkout base policy
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.base_sha }}
+          repository: ${{ inputs.base_repo }}
+          path: base-policy
+          sparse-checkout: /pyproject.toml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # This PR introduces pyproject.toml, so its base cannot provide it yet. Use
+      # the fixed repository policy for this bootstrap case; subsequent runs use
+      # the base version whenever present, never the version supplied by the head.
+      - name: Validate base policy
+        run: |
+          if [ ! -f base-policy/pyproject.toml ]; then
+            echo "::notice title=Diff coverage::The base has no diff-coverage policy; using the fixed 80% bootstrap policy."
+            printf '%s\n' '[tool.diff_cover]' 'compare_branch = "origin/develop"' \
+              'fail_under = 80' 'show_uncovered = true' > base-policy/pyproject.toml
+          fi
 
       - name: Checkout head (full history)
         uses: actions/checkout@v6
@@ -93,7 +117,7 @@ jobs:
           BASE_SHA: ${{ inputs.base_sha }}
           BASE_REPO: ${{ inputs.base_repo }}
           ENFORCE: ${{ inputs.enforce }}
-          DIFF_COVERAGE_CONFIG: ${{ github.workspace }}/trusted/pyproject.toml
+          DIFF_COVERAGE_CONFIG: ${{ github.workspace }}/base-policy/pyproject.toml
           DIFF_COVERAGE_REQUIREMENTS: ${{ github.workspace }}/trusted/.github/diff-cover/requirements.txt
           # Keep PR-controlled packages from shadowing stdlib imports in python3 -.
           PYTHONSAFEPATH: '1'
