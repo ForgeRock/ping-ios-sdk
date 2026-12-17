@@ -61,7 +61,8 @@ write_report_note() {
 analysis_failed() {
   # Do not let the summary renderer mistake a partial report for a real result.
   rm -f -- "$REPORT_DIR/diff-coverage.md" \
-    "$REPORT_DIR/diff-coverage.html" "$REPORT_DIR/diff-coverage.json"
+    "$REPORT_DIR/diff-coverage.html" "$REPORT_DIR/diff-coverage.json" \
+    "$REPORT_DIR/analysis.status"
   die "$@"
 }
 
@@ -120,7 +121,8 @@ MERGE_BASE="$(git merge-base "$BASE" HEAD 2>/dev/null)" \
 mkdir -p "$REPORT_DIR"
 # Never let an early exit or a failed diff-cover invocation reuse an old report.
 rm -f -- "$REPORT_DIR/diff-coverage.md" \
-  "$REPORT_DIR/diff-coverage.html" "$REPORT_DIR/diff-coverage.json"
+  "$REPORT_DIR/diff-coverage.html" "$REPORT_DIR/diff-coverage.json" \
+  "$REPORT_DIR/analysis.status"
 DIFF_FILE="$REPORT_DIR/changes.diff"
 : > "$DIFF_FILE"
 
@@ -323,4 +325,11 @@ required = {"total_num_lines", "total_num_violations", "total_percent_covered", 
 if not required.issubset(report) or not isinstance(report["src_stats"], dict):
     raise ValueError("Missing required diff-coverage fields")
 PY
+
+# CI may forgive a below-threshold result in advisory mode, but only after all
+# reports above have been validated. Any earlier exit 1 remains a setup failure.
+if [ "$RC" -eq 1 ]; then
+  printf '%s\n' 'below-threshold' > "$REPORT_DIR/analysis.status" \
+    || analysis_failed "could not record the validated diff-coverage result"
+fi
 exit "$RC"

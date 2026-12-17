@@ -123,16 +123,23 @@ jobs:
           PYTHONSAFEPATH: '1'
         run: |
           mkdir -p "$REPORT_DIR"
+          # A status from an earlier run must never legitimize an early failure.
+          rm -f "$REPORT_DIR/analysis.status"
           rc=0
           bash "$GITHUB_WORKSPACE/trusted/diff-coverage.sh" --ci \
             --coverage-file cobertura.xml --report-dir "$REPORT_DIR" \
             > "$REPORT_DIR/run.log" 2>&1 || rc=$?
           cat "$REPORT_DIR/run.log"
-          echo "coverage_rc=$rc" >> "$GITHUB_OUTPUT"
-          if [ "$rc" -eq 1 ] && [ "$ENFORCE" != "true" ]; then
-            echo "::warning title=Diff coverage::Changed-line coverage is below the threshold. Informational only - set DIFF_COVERAGE_ENFORCE=true to enforce it."
-            exit 0
+          if [ "$rc" -eq 1 ]; then
+            if [ "$(cat "$REPORT_DIR/analysis.status" 2>/dev/null)" != "below-threshold" ]; then
+              echo "::error title=Diff coverage::The checker exited 1 without a validated below-threshold result; treating this as a setup failure."
+              rc=2
+            elif [ "$ENFORCE" != "true" ]; then
+              echo "::warning title=Diff coverage::Changed-line coverage is below the threshold. Informational only - set DIFF_COVERAGE_ENFORCE=true to enforce it."
+              rc=0
+            fi
           fi
+          echo "coverage_rc=$rc" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
       - name: Publish summary
