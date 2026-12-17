@@ -1,5 +1,6 @@
 {
-  "originHash" : "19a8a3b1613af6b8532e3e8620ac23b2eee38b46ecfca34b5ca7920d4d2e0f86",  "pins" : [
+  "originHash" : "e743c63203738c77aaa31b1d559f363dd9597f922055250617e2a686040d29f9",
+  "pins" : [
     {
       "identity" : "app-check",
       "kind" : "remoteSourceControl",
@@ -70,6 +71,14 @@
       "state" : {
         "revision" : "040d087ac2267d2ddd4cca36c757d1c6a05fdbfe",
         "version" : "101.0.0"
+      }
+    },
+    {
+      "identity" : "keyless.mobile-sdk",
+      "kind" : "registry",
+      "location" : "",
+      "state" : {
+        "version" : "6.0.2"
       }
     },
     {

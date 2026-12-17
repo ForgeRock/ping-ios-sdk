@@ -1,0 +1,3 @@
+# Pinned so report formats and exit codes remain stable (SDKS-5548).
+# diff-cover 10.6.0 requires Python 3.10 or later.
+diff-cover[toml]==10.6.0

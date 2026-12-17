@@ -78,6 +78,16 @@ jobs:
           chmod +x product/xcresultparser
           sudo mv product/xcresultparser /usr/local/bin/
 
+      - name: Test coverage summary renderer
+        run: |
+          # /run-ci uses this workflow with older PR heads that may not contain
+          # the renderer suite yet. Do not block their SDK and BrowserStack tests.
+          if [ ! -d .github/scripts/tests ]; then
+            echo "::notice::Coverage summary renderer tests are not present in this revision; skipping."
+            exit 0
+          fi
+          python3 -I -m unittest discover -s .github/scripts/tests -p 'test_*.py'
+
       # RecognizeTests depends on KeylessSDK from the private Cloudsmith registry.
       # When the token secret is present (internal PRs, branch pushes, /run-ci fork runs),
       # configure the registry and enable the Recognize targets. Fork PRs have no access
@@ -163,6 +173,7 @@ jobs:
             -scheme "${{ env.SCHEME }}" \
             -workspace "${{ env.WORKSPACE }}" \
             -destination '${{ env.DESTINATION }}' \
+            -enableCodeCoverage YES \
             -derivedDataPath ${{ env.DERIVED_DATA_PATH }} \
             -clonedSourcePackagesDirPath SourcePackages \
             COMPILER_INDEX_STORE_ENABLE=NO | xcbeautify
@@ -184,6 +195,7 @@ jobs:
             -scheme "${{ env.SCHEME }}" \
             -workspace "${{ env.WORKSPACE }}" \
             -destination '${{ env.DESTINATION }}' \
+            -enableCodeCoverage YES \
             -derivedDataPath ${{ env.DERIVED_DATA_PATH }} \
             -resultBundlePath TestResults.xcresult \
             -parallel-testing-enabled NO \
@@ -219,6 +231,38 @@ jobs:
           name: TestResults.xcresult
           path: TestResults.xcresult
 
+      # Export repository-relative paths so the separate Ubuntu diff-coverage job can
+      # match them to its own checkout. Only this small XML artifact crosses jobs;
+      # the full xcresult remains available above for debugging.
+      - name: Export PingTestHost coverage (Cobertura)
+        id: export_coverage
+        if: success()
+        # A reporting failure must not turn passing unit tests into a failed job or
+        # block downstream BrowserStack jobs. Diff coverage still requires the artifact.
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/unit-coverage"
+          xcresultparser -o cobertura --project-root "$(pwd)/" TestResults.xcresult \
+            > "$RUNNER_TEMP/unit-coverage/cobertura.xml"
+          test -s "$RUNNER_TEMP/unit-coverage/cobertura.xml"
+          # Tell the separate diff job whether optional-module entries should exist.
+          recognize_measured=false
+          if [ -f Recognize/.registry-enabled ]; then
+            recognize_measured=true
+          fi
+          printf '{\n  "recognize_measured": %s\n}\n' "$recognize_measured" \
+            > "$RUNNER_TEMP/unit-coverage/coverage-metadata.json"
+
+      - name: Upload simulator coverage reports
+        if: success() && steps.export_coverage.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-coverage-reports
+          path: ${{ runner.temp }}/unit-coverage
+          retention-days: 1
+          if-no-files-found: error
+
       # Convert test results to JUnit format
       - name: Convert Test Results to JUnit
         if: always()
@@ -236,7 +280,24 @@ jobs:
           list-tests: 'all'
           fail-on-error: 'false'
           reporter: java-junit
-      
+
+      - name: Append coverage summary
+        if: always()
+        # Reporting must not change the unit-test result or block BrowserStack jobs.
+        continue-on-error: true
+        env:
+          COVERAGE_FILE: ${{ runner.temp }}/unit-coverage/cobertura.xml
+          METADATA_FILE: ${{ runner.temp }}/unit-coverage/coverage-metadata.json
+        run: |
+          if [ ! -s "$COVERAGE_FILE" ]; then
+            printf '%s\n' '## Code coverage' '' \
+              '_Coverage summary unavailable: no Cobertura report was generated._' \
+              >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          python3 -I .github/scripts/render_coverage_summary.py \
+            "$COVERAGE_FILE" --metadata "$METADATA_FILE" >> "$GITHUB_STEP_SUMMARY"
+
       # Send slack notification with result status
       - uses: 8398a7/action-slack@v3
         with:

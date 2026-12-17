@@ -48,6 +48,10 @@ xcodebuild test \
   -scheme PingTestHost \
   -destination 'platform=iOS Simulator,name=iPhone 17,OS=26.2' \
   -only-testing:<ModuleTests>
+
+# Coverage of changed production Swift lines; see CONTRIBUTING.md for prerequisites
+./diff-coverage.sh                  # runs PingTestHost with coverage
+./diff-coverage.sh --no-tests      # reuses TestResults.xcresult
 ```
 
 Test targets are named `<ModuleName>Tests` (e.g. `OrchestrateTests`, `DavinciTests`, `JourneyTests`, `OidcTests`, `OathTests`, `PushTests`).
@@ -60,6 +64,7 @@ The project uses GitHub Actions with the following workflows under `.github/work
 |---|---|
 | `ci.yaml` | Main pipeline — orchestrates build, unit tests, and BrowserStack E2E testing |
 | `build-and-test.yaml` | Unit tests on macOS-26 with configurable Xcode versions |
+| `diff-coverage.yaml` | Coverage of changed production Swift lines; informational until `DIFF_COVERAGE_ENFORCE=true` |
 | `browserstack-*.yaml` | Device farm testing on real iOS devices (BrowserStack) |
 | `mend-cli-scan.yaml` | Security scanning (Mend CLI) |
 

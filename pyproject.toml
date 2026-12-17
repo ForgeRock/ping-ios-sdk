@@ -1,0 +1,13 @@
+# Configuration for diff-cover (coverage of production Swift lines changed by a PR).
+# SDKS-5548 / PLAT-68.
+#
+# This file is NOT discovered automatically: diff-cover 10.x reads it only when
+# passed explicitly with `-c pyproject.toml`. Use ./diff-coverage.sh locally or
+# the Diff coverage workflow in CI; both pass it explicitly.
+#
+# No src_roots are needed: that mapping is only for JaCoCo reports. The iOS
+# checker consumes Cobertura XML whose filenames are already repository-relative.
+[tool.diff_cover]
+compare_branch = "origin/develop"
+fail_under = 80
+show_uncovered = true

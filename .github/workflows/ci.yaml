@@ -112,6 +112,22 @@ jobs:
       DAVINCI_E2E_CONFIG: ${{ secrets.DAVINCI_E2E_CONFIG }}
       CLOUDSMITH_KEYLESS_TOKEN: ${{ secrets.CLOUDSMITH_KEYLESS_TOKEN }}
 
+  # Coverage of the production Swift lines changed by the PR. Uses the Cobertura
+  # artifact from build-and-test; no secrets or macOS runner are needed here.
+  diff-coverage:
+    name: Diff coverage
+    if: github.event_name != 'push'
+    needs:
+      - resolve-context
+      - build-and-test
+    uses: ./.github/workflows/diff-coverage.yaml
+    with:
+      head_sha: ${{ needs.resolve-context.outputs.head_sha }}
+      head_repo: ${{ needs.resolve-context.outputs.head_repo }}
+      base_sha: ${{ needs.resolve-context.outputs.base_sha }}
+      base_repo: ${{ needs.resolve-context.outputs.base_repo }}
+      enforce: ${{ vars.DIFF_COVERAGE_ENFORCE == 'true' }}
+
   # Run Mend CLI Scan — skip for fork PRs (Mend credentials unavailable)
   mend-cli-scan:
     name: Mend CLI Scan
@@ -193,29 +209,60 @@ jobs:
       - resolve-context
       - copyright-check
       - build-and-test
+      - diff-coverage
       - mend-cli-scan
       - browserstack-results
     runs-on: ubuntu-latest
     steps:
+      # This comment is maintainer verification only. Deliberately do not publish a
+      # replacement head check from GITHUB_TOKEN: check-suite and base/head identity
+      # make that unreliable as a required status for retargeted or shared-head PRs.
       - name: Post result comment and update reaction
         uses: actions/github-script@v7
+        env:
+          BASE_SHA: ${{ needs.resolve-context.outputs.base_sha }}
+          HEAD_SHA: ${{ needs.resolve-context.outputs.head_sha }}
+          COVERAGE_RESULT: ${{ needs.diff-coverage.result }}
+          COVERAGE_ENFORCED: ${{ vars.DIFF_COVERAGE_ENFORCE == 'true' }}
         with:
           script: |
             const results = [
               '${{ needs.copyright-check.result }}',
               '${{ needs.build-and-test.result }}',
+              process.env.COVERAGE_RESULT,
               '${{ needs.mend-cli-scan.result }}',
               '${{ needs.browserstack-results.result }}',
             ];
             const allPassed = results.every(r => r === 'success' || r === 'skipped');
             const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const pr = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: context.issue.number,
+            });
+            const isCurrent = pr.data.head.sha === process.env.HEAD_SHA
+              && pr.data.base.sha === process.env.BASE_SHA;
+            const revisionStatus = isCurrent
+              ? '✅ Matches the current PR base and head.'
+              : '⚠️ **Superseded: the PR base or head changed after this run started. Do not use this result to verify the current PR.**';
+            const enforcement = process.env.COVERAGE_ENFORCED === 'true' ? 'enabled' : 'disabled';
+            const status = allPassed ? '✅ CI passed' : '❌ CI failed';
+            const coverageResult = process.env.COVERAGE_RESULT || 'unknown';
+            const body = [
+              `${status} for \`/run-ci\`.`,
+              '',
+              `- Base: \`${process.env.BASE_SHA}\``,
+              `- Head: \`${process.env.HEAD_SHA}\``,
+              `- Diff coverage: **${coverageResult}** (enforcement ${enforcement})`,
+              `- Revision check: ${revisionStatus}`,
+              '',
+              `[View run](${runUrl})`,
+            ].join('\n');
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.issue.number,
-              body: allPassed
-                ? `✅ \`/run-ci\` — CI passed. [View run](${runUrl})`
-                : `❌ \`/run-ci\` — CI failed. [View run](${runUrl})`
+              body,
             });
             await github.rest.reactions.createForIssueComment({
               owner: context.repo.owner,
